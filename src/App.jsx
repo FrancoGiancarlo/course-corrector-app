@@ -4,6 +4,8 @@ import { useSwingVideos } from './useSwingVideos';
 import { SwingVideo } from './SwingVideo';
 import { MAX_VIDEOS } from './swingVideoStore';
 import { useClubBluetooth } from './useClubBluetooth';
+import { useSwingRecorder } from './useSwingRecorder';
+import { SwingRecorderPanel } from './SwingRecorderPanel';
 import BluetoothPanel from '../BluetoothPanel';
 import brandLogo from './assets/nice-on-golf-emblem.svg';
 
@@ -72,8 +74,10 @@ function App() {
     startCamera, stopCamera, resumeCamera,
   } = usePoseCamera();
   const recording = useSwingVideos(videoRef);
+  const swingRecorder = useSwingRecorder(club.client, videoRef, recording.refresh);
   const recentEntries = [...shots, ...recording.videos].sort((a, b) => b.createdAt - a.createdAt).slice(0, 3);
   const stopCameraAndRecording = () => {
+    swingRecorder.stopVideos();
     recording.stopRecording();
     stopCamera();
   };
@@ -225,6 +229,7 @@ function App() {
       </header>
 
       <BluetoothPanel club={club} />
+      <SwingRecorderPanel recorder={swingRecorder} cameraActive={cameraActive} />
       <main className="dashboard-grid">
         <section className="session-overview" aria-label="Session overview">
           <article className="score-card">
@@ -393,7 +398,7 @@ function App() {
               <tbody>
                 {recentEntries.map((shot) => shot.kind === 'video' ? <tr key={shot.id}>
                   <td><button className="tertiary-button video-row-button" onClick={() => setShowShotMenu(true)}>View video</button></td>
-                  <td>Recording test</td><td>{shot.duration.toFixed(1)}s</td><td>Saved</td>
+                  <td>{shot.trigger === 'ble-swing' ? `Swing ${shot.swingSession.sessionId}` : 'Recording test'}</td><td>{shot.duration.toFixed(1)}s</td><td>Saved</td>
                 </tr> : <tr key={shot.id}>
                   <td><span className="shot-number">{shot.index.toString().padStart(2, '0')}</span><span className="shot-side">{shot.side}</span></td>
                   <td><span className={`flight-dot ${shot.bias === 'Fade bias' ? 'dot-fade' : shot.bias === 'Draw bias' ? 'dot-draw' : 'dot-neutral'}`} />{shot.bias}</td>

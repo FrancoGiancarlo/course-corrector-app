@@ -48,6 +48,8 @@ export default function BluetoothPanel({ club }) {
           <div><span>Complete snapshots</span><strong>{club.stats.good}</strong></div>
           <div><span>Missing / incomplete observed</span><strong>{club.stats.missing}</strong></div>
           <div><span>Invalid packets</span><strong>{club.stats.invalid}</strong></div>
+          <div><span>Received BLE telemetry rate</span><strong>{club.receivedHz.toFixed(1)} Hz</strong></div>
+          <div><span>Invalid swing events</span><strong>{club.invalidEvents}</strong></div>
           <div><span>Last complete snapshot</span><strong>{ageMs === null ? 'No samples yet' : `${(ageMs / 1000).toFixed(1)}s ago`}</strong></div>
           <div><span>Sequence</span><strong>{data?.seq ?? '—'}</strong></div>
           <div><span>ESP32 uptime (ms)</span><strong>{data?.uptimeMs ?? '—'}</strong></div>
@@ -61,13 +63,14 @@ export default function BluetoothPanel({ club }) {
           </table>
         </div>
         <div className="club-readings">
-          <div><span>Last measured ADC benchmark</span><strong>{data?.benchmark ? `${(data.benchmark.sps / 1000).toFixed(3)} kSPS/channel` : 'Not available'}</strong></div>
-          <div><span>Benchmark age at snapshot</span><strong>{data?.benchmark ? `${(data.benchmark.ageMs / 1000).toFixed(1)} s` : '—'}</strong></div>
-          <div><span>Benchmark valid / errors</span><strong>{data?.benchmark ? `${data.benchmark.valid} / ${data.benchmark.errors}` : '—'}</strong></div>
+          <div><span>Measured live ADC rate</span><strong>{data?.benchmark ? `${(data.benchmark.sps / 1000).toFixed(3)} kSPS/channel` : 'Not available'}</strong></div>
+          <div><span>ADC window age at snapshot</span><strong>{data?.benchmark ? `${(data.benchmark.ageMs / 1000).toFixed(1)} s` : '—'}</strong></div>
+          <div><span>ADC valid / failed frames</span><strong>{data?.benchmark ? `${data.benchmark.valid} / ${data.benchmark.errors}` : '—'}</strong></div>
         </div>
         {club.protocolError && <p className="club-warning" role="alert">{club.protocolError}</p>}
+        {club.eventError && <p className="club-warning" role="alert">{club.eventError}</p>}
         {stale && <p className="club-warning" role="status">No complete snapshot for two seconds. Check the ESP32 or reconnect.</p>}
-        <p className="club-note">10 Hz diagnostic snapshots, not the full ADC waveform. Voltage assumes a nominal ±5 V range. Unavailable or stale readings are shown as —.</p>
+        <p className="club-note">10 Hz idle / 200 Hz active target. These snapshots are not the full ADC waveform. Voltage assumes a nominal ±5 V range. Unavailable or stale readings are shown as —.</p>
         <p className="club-note">Swing metrics and the impact map currently use simulated data.</p>
       </details>}
     </section>

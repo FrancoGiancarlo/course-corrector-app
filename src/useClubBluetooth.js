@@ -5,6 +5,6 @@ export function useClubBluetooth() {
   const [client] = useState(() => new ClubBluetooth());
   const state = useSyncExternalStore(client.subscribe, client.getSnapshot);
   useEffect(() => () => client.dispose(), [client]);
-  return { ...state, supportError: bluetoothSupport(), connect: client.connect,
+  return { ...state, client, supportError: bluetoothSupport(), connect: client.connect,
     disconnect: client.disconnect };
 }

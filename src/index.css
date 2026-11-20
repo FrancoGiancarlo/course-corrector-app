@@ -428,3 +428,9 @@ small { font-size: .7em; color: var(--muted); font-weight: 400; }
 .club-strain-table table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
 .club-strain-table th, .club-strain-table td { padding: 8px; text-align: left; border-bottom: 1px solid var(--border); }
 .club-strain-table th { color: var(--muted); font-weight: 500; }
+.swing-recorder-panel { display: grid; gap: 10px; }
+.swing-session { border-top: 1px solid var(--border); padding-top: 12px; min-width: 0; }
+.swing-session summary { color: var(--mint); cursor: pointer; font-size: 13px; }
+.swing-session progress { width: 100%; height: 6px; accent-color: var(--mint); margin-top: 8px; }
+.swing-session ul { padding-left: 18px; margin-bottom: 12px; }
+.swing-session .saved-video { margin-top: 12px; }

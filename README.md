@@ -36,10 +36,17 @@ The **Smart club** panel now connects only to the already-flashed Course Correct
 ESP32, using the supplied `BluetoothPanel.jsx` and `bluetoothService.js` contract.
 Open the app in Chrome or Edge on localhost or HTTPS, then click **Connect ESP32**.
 
-The board sends automatic 10 Hz diagnostic snapshots containing eight strain ADC
-channels, acceleration, gyroscope readings and the last ADC benchmark. The GUI
-assembles all three packet types before displaying a snapshot and hides stale or
-unavailable readings. Disconnect and reconnect controls are included.
+Start Camera before swinging. Updated ESP32-S3 firmware sends 10 Hz idle telemetry
+and targets 200 Hz during a two-second swing (400 snapshots). SWING_START starts
+sensor collection and an independent five-second video using the live camera.
+SWING_END closes sensor collection while video continues. Each session preserves
+raw ADC/IMU data, validity flags, timing and packet-loss diagnostics.
+
+The Automatic swing recording panel provides playback and sensor CSV / metadata
+JSON exports. Successfully saved videos and their sensor data are also available
+in Recent swings → View all after reload. Missing-camera or failed-save sessions
+remain in memory for export. Measured live ADC rate and BLE receive Hz are shown
+separately. Existing manual eight-second recording tests remain available.
 
 Previous test firmware profiles and stream commands have been removed. See
 [Bluetooth setup and protocol](docs/bluetooth.md) for the current UUIDs, packet
