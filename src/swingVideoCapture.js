@@ -3,12 +3,13 @@ import { MAX_VIDEO_BYTES } from './swingVideoStore.js';
 export const SWING_VIDEO_DURATION_MS = 5000;
 
 // Uses cloned tracks from the existing preview; never requests a second camera.
-export function captureSwingVideo(source, environment = globalThis) {
+export function captureSwingVideo(source, environment = globalThis, poseSource) {
   const now = () => environment.performance.now();
   const requestedAt = Date.now(), requestedMonoMs = now();
   let recorder, stream, timer, watchdog, monitor, finished = false, stopMonoMs;
   let recorderStartMonoMs = null, startEventMonoMs = null, bytes = 0;
   const chunks = [], errors = [];
+  let poseRecording;
   let resolve;
   const done = new Promise(yes => { resolve = yes; });
   const tracks = source?.getVideoTracks() ?? [];
@@ -25,7 +26,7 @@ export function captureSwingVideo(source, environment = globalThis) {
     stream?.getTracks().forEach(track => track.stop());
     const blob = new Blob(chunks, { type: recorder?.mimeType || chunks[0]?.type || 'video/webm' });
     if (!blob.size) addError('No playable video data was produced.');
-    resolve({ blob: blob.size ? blob : null, errors, requestedAt, requestedMonoMs, recorderStartMonoMs, startEventMonoMs,
+    resolve({ blob: blob.size ? blob : null, poseTrack: poseRecording?.stop(), errors, requestedAt, requestedMonoMs, recorderStartMonoMs, startEventMonoMs,
       stoppedMonoMs: stopMonoMs ?? now(), completedMonoMs: now(),
       durationMs: recorderStartMonoMs === null ? 0 : Math.max(0, (stopMonoMs ?? now()) - recorderStartMonoMs) });
   };
@@ -33,6 +34,7 @@ export function captureSwingVideo(source, environment = globalThis) {
     if (finished) return;
     addError(reason);
     stopMonoMs ??= now();
+    poseRecording?.stop();
     environment.clearTimeout(timer);
     if (!watchdog) watchdog = environment.setTimeout(() => {
       addError('Video encoder did not finish within three seconds.');
@@ -60,6 +62,7 @@ export function captureSwingVideo(source, environment = globalThis) {
     recorder.onstop = finish;
     tracks.forEach(track => track.addEventListener('ended', ended));
     recorderStartMonoMs = now();
+    poseRecording = poseSource?.start(recorderStartMonoMs);
     recorder.start(250);
     timer = environment.setTimeout(() => stop(), SWING_VIDEO_DURATION_MS);
     // Calling track.stop() does not emit ended, so also observe source lifetime.

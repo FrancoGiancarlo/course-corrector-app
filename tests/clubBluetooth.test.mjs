@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ClubBluetooth, bluetoothSupport, decodePacket, createAssembler, SERVICE_UUID, TELEMETRY_UUID,
-  SWING_EVENT_UUID, decodeSwingEvent, ReceivedRate } from '../bluetoothService.js';
+  SWING_EVENT_UUID, ARCHIVE_CONTROL_UUID, ARCHIVE_DATA_UUID, decodeSwingEvent, ReceivedRate } from '../bluetoothService.js';
 import { packet, snapshot } from './bleFixtures.mjs';
+import { metadata } from './archiveFixtures.mjs';
 
 function deferred() {
   let resolve, reject;
@@ -16,7 +17,17 @@ function harness() {
   const events = new EventTarget();
   events.properties = { notify: true };
   events.startNotifications = async () => events;
+  let command, mode = 0;
+  const control = { properties: { write: true }, writeValueWithResponse: async bytes => { command = bytes; if (bytes[0] === 4) mode = bytes[1]; } };
+  const data = { properties: { read: true }, readValue: async () => {
+    const view = new DataView(new ArrayBuffer(command[0] === 1 ? 24 : 4));
+    view.setUint8(0, command[0] === 1 ? 0xa1 : 0xa4); view.setUint8(1, 1); view.setUint8(3, mode);
+    if (command[0] === 1) view.setUint16(18, 400, true);
+    return view;
+  } };
   const service = { getCharacteristic: async (uuid) => {
+    if (uuid === ARCHIVE_CONTROL_UUID) return control;
+    if (uuid === ARCHIVE_DATA_UUID) return data;
     assert.ok([TELEMETRY_UUID, SWING_EVENT_UUID].includes(uuid));
     return uuid === TELEMETRY_UUID ? telemetry : events;
   } };
@@ -42,7 +53,7 @@ function harness() {
     },
   } } };
   const client = new ClubBluetooth(environment);
-  return { client, environment, device, telemetry, events, service,
+  return { client, environment, device, telemetry, events, service, control, data,
     get selections() { return selections; }, get disconnects() { return disconnects; },
     notify(value = packet()) {
       telemetry.value = value;
@@ -385,4 +396,43 @@ test('received rate measures complete snapshot arrivals and falls to zero when s
   assert.equal(rate.value(2000), 0);
   for (let i = 1; i <= 10; i++) rate.add(2000 + i * 100);
   assert.equal(rate.value(3000), 10);
+});
+
+test('connect recovers previous archive before enabling mode and restores mode on reconnect', async () => {
+  const h = harness(), order = [];
+  const read = h.data.readValue, write = h.control.writeValueWithResponse;
+  let pending = true;
+  h.data.readValue = async () => pending ? metadata({ flags: 0 }) : read();
+  h.control.writeValueWithResponse = async bytes => { order.push(bytes[0]); await write(bytes); };
+  h.client.recoverArchive = async (archive, meta) => {
+    assert.equal(h.client.state.ready, false); assert.equal(meta.captured, 400);
+    order.push('recover/save/ack'); pending = false;
+  };
+  await h.client.connect();
+  assert.deepEqual(order, [1, 'recover/save/ack', 4]);
+  assert.equal(h.client.state.operatingMode, 'archive'); assert.equal(h.client.state.ready, true);
+  h.client.disconnect(); await h.client.connect(true);
+  assert.deepEqual(order.slice(-2), [1, 4]); h.client.dispose();
+});
+test('failed recovery blocks readiness and mode switch; explicit legacy refuses outstanding data', async () => {
+  const h = harness();
+  h.data.readValue = async () => metadata({ flags: 0 });
+  h.client.recoverArchive = async () => { throw new Error('Storage failed'); };
+  await h.client.connect();
+  assert.equal(h.client.state.status, 'initialization-error'); assert.equal(h.client.state.ready, false);
+  assert.match(h.client.state.error, /Storage failed/);
+  await h.client.useLegacyMode(); assert.match(h.client.state.error, /outstanding archive/);
+  h.client.dispose();
+});
+test('mode refusal has no silent fallback; user can explicitly select verified legacy mode', async () => {
+  const h = harness(); const write = h.control.writeValueWithResponse;
+  h.control.writeValueWithResponse = async bytes => {
+    if (bytes[0] === 4 && bytes[1] === 1) throw Object.assign(new Error('Mode unsupported'), { status: 1 });
+    await write(bytes);
+  };
+  await h.client.connect();
+  assert.equal(h.client.state.status, 'initialization-error'); assert.equal(h.client.state.ready, false);
+  await h.client.useLegacyMode();
+  assert.equal(h.client.state.status, 'connected'); assert.equal(h.client.state.operatingMode, 'legacy');
+  h.client.dispose();
 });

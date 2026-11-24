@@ -3,7 +3,7 @@ import { deleteVideo, listVideos, MAX_VIDEOS, MAX_VIDEO_BYTES, saveVideo } from 
 
 const RECORD_SECONDS = 8;
 
-export function useSwingVideos(videoRef) {
+export function useSwingVideos(videoRef, poseSource) {
   const [videos, setVideos] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [phase, setPhase] = useState('idle');
@@ -39,6 +39,7 @@ export function useSwingVideos(videoRef) {
       const session = active.current;
       if (session) {
         session.cancelled = true;
+        session.poseRecording?.stop();
         clearInterval(session.timer);
         if (session.recorder?.state !== 'inactive') session.recorder?.stop();
         session.stream?.getTracks().forEach((track) => track.stop());
@@ -87,6 +88,7 @@ export function useSwingVideos(videoRef) {
   const stopRecording = () => {
     const session = active.current;
     if (!session) return;
+    session.poseRecording?.stop();
     clearInterval(session.timer);
     if (!session.recorder) {
       session.cancelled = true;
@@ -144,6 +146,7 @@ export function useSwingVideos(videoRef) {
         };
         recorder.onerror = () => {
           session.failed = true;
+          session.poseRecording?.stop();
           clearInterval(session.timer);
           session.stream.getTracks().forEach((track) => track.stop());
           if (recorder.state !== 'inactive') recorder.stop();
@@ -154,6 +157,7 @@ export function useSwingVideos(videoRef) {
           if (active.current === session) active.current = null;
         };
         recorder.onstop = () => {
+          const poseTrack = session.poseRecording?.stop();
           clearInterval(session.timer);
           session.stream.getTracks().forEach((track) => track.stop());
           if (active.current === session) active.current = null;
@@ -167,11 +171,12 @@ export function useSwingVideos(videoRef) {
           persist({
             id: crypto.randomUUID(), kind: 'video', createdAt: session.createdAt,
             duration: (performance.now() - session.startedAt) / 1000,
-            trigger: 'timed-test', blob,
+            trigger: 'timed-test', blob, poseTrack,
           });
         };
         session.createdAt = Date.now();
         session.startedAt = performance.now();
+        session.poseRecording = poseSource?.start(session.startedAt);
         recorder.start(250);
         setPhase('recording');
         setSeconds(RECORD_SECONDS);
@@ -182,6 +187,7 @@ export function useSwingVideos(videoRef) {
         }, 200);
       } catch (cause) {
         session.cancelled = true;
+        session.poseRecording?.stop();
         clearInterval(session.timer);
         if (session.recorder?.state !== 'inactive') session.recorder?.stop();
         session.stream?.getTracks().forEach((track) => track.stop());

@@ -32,27 +32,42 @@ npm run build
 
 ## ESP32 Bluetooth
 
-The **Smart club** panel now connects only to the already-flashed Course Corrector
-ESP32, using the supplied `BluetoothPanel.jsx` and `bluetoothService.js` contract.
-Open the app in Chrome or Edge on localhost or HTTPS, then click **Connect ESP32**.
+The **Smart club** panel targets `CourseCorrector_RTOS_Rebuild` on the ESP32-S3.
+Open Chrome or Edge on localhost or HTTPS, start the camera, then connect the
+ESP32. The app discovers telemetry, events, archive control and archive data,
+recovers any outstanding completed archive, and verifies archive-only mode before
+showing Ready. Every reconnect explicitly restores this mode. Initialization
+errors offer retry and an explicit legacy-streaming option; fallback is never
+silent and cannot bypass an outstanding archive.
 
-Start Camera before swinging. Updated ESP32-S3 firmware sends 10 Hz idle telemetry
-and targets 200 Hz during a two-second swing (400 snapshots). SWING_START starts
-sensor collection and an independent five-second video using the live camera.
-SWING_END closes sensor collection while video continues. Each session preserves
-raw ADC/IMU data, validity flags, timing and packet-loss diagnostics.
+SWING_START starts an independent five-second video using the existing camera
+stream. The firmware captures two seconds of 200 Hz snapshots locally (400
+expected), while idle notifications remain approximately 10 Hz. After END, the
+app retrieves and validates the archive in serialized pages, commits raw and
+decoded measurements to IndexedDB, and only then acknowledges the archive.
+Metadata polling recovers lost events; a missing START produces a sensor-only
+session with unknown browser start timing. Overlapping automatic recordings
+preserve the earlier video and label the next session sensor-only.
 
-The Automatic swing recording panel provides playback and sensor CSV / metadata
-JSON exports. Successfully saved videos and their sensor data are also available
-in Recent swings → View all after reload. Missing-camera or failed-save sessions
-remain in memory for export. Measured live ADC rate and BLE receive Hz are shown
-separately. Existing manual eight-second recording tests remain available.
+The app opens in **Practice**, with connection controls, live preview, and swing
+results. **Swing Library** contains automatic swing recordings and saved session
+videos. **Diagnostics** contains Bluetooth telemetry, camera
+and tracking metrics, and per-swing acquisition, validity, transfer, and
+acknowledgment details. Switching tabs keeps the camera and recording running.
+The Automatic swing recording panel retains archive sessions, including
+sensor-only sessions and video Blobs, after reload. Export sensor CSV, metadata
+JSON, and original 60-byte binary frames from **Diagnostics → Swing capture
+diagnostics**; play and download automatic swing videos in **Swing Library**. Archive sessions
+use a separate IndexedDB store from the existing ten-slot manual video library.
+A 390/400 capture recovered in full is 97.5% acquisition, 100% retrieval and 97.5%
+end-to-end completeness. Missing samples are never synthesized.
 
-Previous test firmware profiles and stream commands have been removed. See
-[Bluetooth setup and protocol](docs/bluetooth.md) for the current UUIDs, packet
-layout and troubleshooting. Live telemetry remains separate from simulated swing
-metrics. Download saved videos before switching browsers; browser storage does
-not transfer automatically.
+This checkout has no Node.js backend: Node runs Vite and tests. No server upload,
+firmware change, dependency, swing-speed algorithm or impact estimator was added.
+Camera preview, MediaPipe and the existing simulated metrics/heatmap remain.
+See [Bluetooth integration and hardware validation](docs/bluetooth.md) for the
+verified protocol, implementation file list and limitations. Important recordings
+should be exported; clearing browser data removes IndexedDB records.
 
 ## Video recording benchmark
 
@@ -68,9 +83,17 @@ The library holds up to **10 videos**, with a **25 MB per-clip limit**; when ful
 delete a video before recording another. Existing recordings are never automatically
 replaced. Reset session only clears simulated metrics, keeping the video library.
 
-The browser chooses a supported WebM or MP4 format. Clips contain camera video
-without audio or the pose overlay. These are labeled recording tests and have no
-impact measurements; the separate simulated swing data remains a UI demo.
+The browser chooses a supported WebM or MP4 format. New manual and automatic
+recordings save a timestamped MediaPipe pose timeline alongside the camera video.
+Library playback draws the skeleton and shows hip drift and shoulder tilt at the
+current playback position, including when paused or seeking. These use the same
+normalized-image calculations as the live preview: hip midpoint offset from the
+image center (%) and shoulder-line angle (degrees). Missing tracking shows no
+estimate; older clips without pose data remain playable.
+**Download pose data** exports the landmarks and metrics as JSON. **Download video**
+exports the original camera video without audio or a burned-in overlay; keep both
+downloads to preserve the measurements. Recording tests have no impact measurements;
+the separate simulated swing data remains a UI demo.
 No server upload is performed. Browser cleanup, clearing site data, and private
 browsing can remove local recordings, so download important clips. If a storage
 write fails, the current clip remains in memory for download or retry until you
@@ -88,3 +111,9 @@ node .camera-check.local/node_modules/playwright/cli.js install firefox
 npm run build
 node tests/video-browser.mjs
 ```
+
+With system Chrome installed, `node tests/pose-video-browser.mjs` checks pose
+capture, persistence, playback/seeking, tracking gaps, JSON download, fullscreen,
+and mobile layout using deterministic inference and real video recording.
+`node tests/bluetooth-browser.mjs` also verifies pose retention through automatic
+swing capture, metadata export and library playback after reload with mocked GATT.

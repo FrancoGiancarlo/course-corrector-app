@@ -19,7 +19,7 @@ export function sessionCsv(session) {
     ...STRAIN_LABELS.map((label, i) => `AIN${i + 1}_${label}_raw`), 'adc_sps_per_channel', 'adc_valid_frames', 'adc_failed_frames', 'adc_window_age_ms'];
   const rows = session.measurements.map(sample => [session.sessionId, sample.seq, sample.flags, sample.uptimeMs, sample.relativeMs,
     sample.receivedAt, sample.receivedMonoMs, ...['x', 'y', 'z'].map(axis => sample.accel?.[axis]),
-    ...['x', 'y', 'z'].map(axis => sample.gyro?.[axis]), ...Array.from({ length: 8 }, (_, i) => sample.adc?.[i]),
+    ...['x', 'y', 'z'].map(axis => sample.gyro?.[axis]), ...Array.from({ length: 8 }, (_, i) => (sample.rawAdc ?? sample.adc)?.[i]),
     sample.benchmark?.sps, sample.benchmark?.valid, sample.benchmark?.errors, sample.benchmark?.ageMs]
     .map(value => value ?? '').join(','));
   return [columns.join(','), ...rows].join('\r\n') + '\r\n';
@@ -27,12 +27,13 @@ export function sessionCsv(session) {
 
 export function downloadSession(session, format) {
   const csv = format === 'csv';
-  const blob = new Blob([csv ? sessionCsv(session) : JSON.stringify(sessionMetadata(session), null, 2)],
-    { type: csv ? 'text/csv;charset=utf-8' : 'application/json' });
+  const binary = format === 'bin';
+  const blob = new Blob(binary ? session.measurements.map(sample => sample.raw) : [csv ? sessionCsv(session) : JSON.stringify(sessionMetadata(session), null, 2)],
+    { type: binary ? 'application/octet-stream' : csv ? 'text/csv;charset=utf-8' : 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `swing-${session.sessionId}-${session.id}.${csv ? 'csv' : 'json'}`;
+  link.download = `swing-${session.sessionId}-${session.id}.${binary ? 'bin' : csv ? 'csv' : 'json'}`;
   document.body.append(link);
   link.click();
   link.remove();

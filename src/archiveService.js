@@ -1,0 +1,139 @@
+import { decodePacket } from './telemetryDecoder.js';
+
+export const elapsed32 = (later, earlier) => (later - earlier) >>> 0;
+export class ArchiveError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
+}
+function header(view, type, length) {
+  if (!(view instanceof DataView) || view.byteLength < 4) throw new ArchiveError('Truncated archive header.');
+  if (view.getUint8(1) !== 1) throw new ArchiveError('Unsupported archive protocol version.');
+  const status = view.getUint8(2);
+  if (status || view.getUint8(0) === 0xaf) throw new ArchiveError(`Archive ${['error', 'malformed request', 'unavailable session/index', 'busy'][status] ?? 'unknown status'} (${status}).`, status);
+  if (view.getUint8(0) !== type) throw new ArchiveError('Unexpected archive response type.');
+  if (length !== undefined && view.byteLength !== length) throw new ArchiveError(`Archive response length ${view.byteLength}; expected ${length}. Check browser/OS GATT long-read support if truncated.`);
+  return view.getUint8(3);
+}
+export function decodeMetadata(view) {
+  const flags = header(view, 0xa1, 24);
+  const metadata = { sessionId: view.getUint32(4, true), startMs: view.getUint32(8, true), endMs: view.getUint32(12, true),
+    captured: view.getUint16(16, true), expected: view.getUint16(18, true), state: view.getUint8(20),
+    archiveOnly: Boolean(flags & 1), acknowledged: Boolean(flags & 2) };
+  if (flags & ~3 || metadata.state > 3 || !metadata.expected || metadata.captured > metadata.expected) throw new ArchiveError('Invalid archive metadata.');
+  return metadata;
+}
+export function decodeFrame(view) {
+  if (view.byteLength !== 60) throw new ArchiveError('Expected a 60-byte archive frame.');
+  const parts = [0, 20, 40].map(offset => decodePacket(new DataView(view.buffer, view.byteOffset + offset, 20)));
+  const [adc, imu, rate] = parts;
+  if (parts.some((part, i) => part.type !== i + 1 || part.seq !== adc.seq || part.flags !== adc.flags)) throw new ArchiveError('Archive snapshot packet order, sequence or flags disagree.');
+  return { seq: adc.seq, flags: adc.flags, uptimeMs: imu.uptimeMs, adc: adc.adc, accel: imu.accel, gyro: imu.gyro, benchmark: rate.benchmark,
+    // Retain original codes even when validity flags make decoded values unavailable.
+    rawAdc: Array.from({ length: 8 }, (_, i) => view.getInt16(4 + i * 2, true)),
+    raw: new Uint8Array(view.buffer, view.byteOffset, 60).slice() };
+}
+export function decodePage(view, { sessionId, first, total }) {
+  header(view, 0xa2);
+  if (view.byteLength < 16) throw new ArchiveError('Truncated archive page header.');
+  if (view.getUint32(4, true) !== sessionId) throw new ArchiveError('Archive session ID mismatch.');
+  if (view.getUint16(8, true) !== first) throw new ArchiveError('Archive index mismatch (duplicate or stale page).');
+  const count = view.getUint16(10, true);
+  if (view.getUint16(12, true) !== total) throw new ArchiveError('Archive total changed during retrieval.');
+  if (count < 1 || count > 4 || first + count > total) throw new ArchiveError('Invalid archive page frame count.');
+  if (view.getUint16(14, true) !== 60) throw new ArchiveError('Unsupported archive frame size.');
+  header(view, 0xa2, 16 + count * 60);
+  return Array.from({ length: count }, (_, i) => decodeFrame(new DataView(view.buffer, view.byteOffset + 16 + i * 60, 60)));
+}
+
+// Each queued job owns its entire write/read/validation/retry cycle. A failed job
+// does not poison the queue; a disconnected generation can never issue more I/O.
+export class ArchiveService {
+  constructor(control, data, { current = () => true, retries = 3, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), onFailure = () => {} } = {}) {
+    Object.assign(this, { control, data, current, retries, sleep, onFailure });
+    this.tail = Promise.resolve();
+  }
+  check() { if (!this.current()) throw new ArchiveError('Archive connection ended. Reconnect and retry.'); }
+  request(bytes, decode) {
+    const job = this.tail.then(async () => {
+      for (let attempt = 0; ; attempt++) {
+        this.check();
+        try {
+          await this.control.writeValueWithResponse(bytes);
+          this.check();
+          const view = await this.data.readValue();
+          this.check();
+          return decode(view);
+        } catch (error) {
+          this.onFailure(error);
+          this.check();
+          if (attempt >= this.retries || error.status === 1 || error.status === 2) throw error;
+          await this.sleep(100 * 2 ** attempt);
+        }
+      }
+    });
+    this.tail = job.catch(() => {});
+    return job;
+  }
+  metadata() { return this.request(new Uint8Array([1]), decodeMetadata); }
+  setMode(mode) {
+    return this.request(new Uint8Array([4, mode]), view => {
+      const flags = header(view, 0xa4, 4);
+      if ((flags & 1) !== mode) throw new ArchiveError('Firmware did not confirm the requested operating mode.');
+      return mode;
+    });
+  }
+  acknowledge(sessionId) {
+    const request = new Uint8Array(5);
+    request[0] = 3; new DataView(request.buffer).setUint32(1, sessionId, true);
+    return this.request(request, view => {
+      header(view, 0xa3, 8);
+      if (view.getUint32(4, true) !== sessionId) throw new ArchiveError('Acknowledgment session ID mismatch.');
+      return true;
+    });
+  }
+  page(sessionId, first, total) {
+    const request = new Uint8Array(7), view = new DataView(request.buffer);
+    request[0] = 2; view.setUint32(1, sessionId, true); view.setUint16(5, first, true);
+    return this.request(request, response => decodePage(response, { sessionId, first, total }));
+  }
+  async retrieve(metadata, onProgress = () => {}) {
+    if (metadata.state !== 2) throw new ArchiveError('Only completed firmware archives can be retrieved.');
+    const frames = [];
+    while (frames.length < metadata.captured) {
+      const page = await this.page(metadata.sessionId, frames.length, metadata.captured);
+      frames.push(...page);
+      onProgress(frames.length, page);
+    }
+    return frames;
+  }
+}
+
+export function validateArchive(metadata, frames) {
+  const issues = [], durationMs = 2000;
+  let sequenceGaps = 0, invalidSensors = 0, unavailableRates = 0, staleRates = 0;
+  if (frames.length !== metadata.captured) throw new ArchiveError('Retrieved count does not match captured count.');
+  frames.forEach((sample, i) => {
+    sample.relativeMs = elapsed32(sample.uptimeMs, metadata.startMs);
+    // millis() at the final sample can round to 2000; allow that boundary.
+    if (sample.relativeMs > durationMs) throw new ArchiveError('Snapshot timestamp is outside the capture window.');
+    if (i) {
+      const step = (sample.seq - frames[i - 1].seq) & 0xffff;
+      if (!step || step >= 0x8000) throw new ArchiveError('Duplicate or out-of-order archived sequence.');
+      if (sample.relativeMs < frames[i - 1].relativeMs) throw new ArchiveError('Archive timestamps moved backwards.');
+      sequenceGaps += step - 1;
+    }
+    if ((sample.flags & 7) !== 7) invalidSensors++;
+    if (!(sample.flags & 8)) unavailableRates++;
+    // Diagnostic threshold, not an additional firmware validity bit.
+    if (sample.benchmark?.ageMs > 2000) staleRates++;
+  });
+  const missing = metadata.expected - metadata.captured;
+  if (sequenceGaps > missing) throw new ArchiveError('Sequence gaps exceed missing acquisition slots.');
+  if (missing) issues.push(`${missing} scheduled snapshots were not captured (incomplete acquisition).`);
+  if (invalidSensors) issues.push(`${invalidSensors} captured snapshots have invalid or stale sensors.`);
+  if (unavailableRates) issues.push(`${unavailableRates} snapshots have no valid ADC rate measurement.`);
+  if (staleRates) issues.push(`${staleRates} ADC rate measurements are older than the application's 2-second diagnostic threshold.`);
+  return { valid: !issues.length, integrityValid: true, issues, sequenceGaps, invalidSensors, unavailableRates, staleRates,
+    acquisitionCompleteness: metadata.captured / metadata.expected * 100,
+    retrievalCompleteness: metadata.captured ? frames.length / metadata.captured * 100 : 100,
+    endToEndCompleteness: frames.length / metadata.expected * 100 };
+}

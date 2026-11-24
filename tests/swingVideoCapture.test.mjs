@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { captureSwingVideo } from '../src/swingVideoCapture.js';
 import { FakeClock } from './fakeClock.mjs';
+import { createPoseTimelineSource } from '../src/poseTimeline.js';
 
 function cameraHarness({ errorOnStart = false, noStopEvent = false } = {}) {
   const clock = new FakeClock();
@@ -89,4 +90,21 @@ test('unmount stops the recorder, detaches listeners and preserves the preview t
   assert.equal(h.sourceTrack.readyState, 'live');
   assert.equal(h.recorders[0].ondataavailable, null);
   assert.equal(h.clock.tasks.size, 0);
+});
+
+test('video capture retains pose frames relative to recorder start and stops collecting at video stop', async () => {
+  const h = cameraHarness();
+  const source = createPoseTimelineSource();
+  await h.clock.advance(1000);
+  const capture = captureSwingVideo(h.source, h.environment, source);
+  await h.clock.advance(40);
+  source.push(Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5 })), h.clock.ms);
+  await h.clock.advance(960);
+  capture.stop();
+  source.push([], h.clock.ms);
+  const result = await capture.done;
+  assert.equal(result.poseTrack.frames.length, 1);
+  assert.equal(result.poseTrack.frames[0].timeMs, 40);
+  assert.equal(result.poseTrack.frames[0].metrics.hipDrift, 0);
+  assert.equal(result.durationMs, 1000);
 });

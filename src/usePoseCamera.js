@@ -1,16 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPoseTimelineSource, drawPose, measurePose } from './poseTimeline.js';
 import { CHECKING_FRAMING, WAITING_FOR_FRAMES, createFramingMonitor } from './poseFraming';
 
 const MEDIAPIPE_WASM_ROOT =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm';
 const MEDIAPIPE_MODEL_ASSET_PATH = '/models/pose_landmarker_lite.task';
 const EMPTY_METRICS = { fps: 0, hipDrift: 0, shoulderTilt: 0 };
-const POSE_CONNECTIONS = [
-  [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
-  [11, 23], [12, 24], [23, 24], [23, 25], [25, 27],
-  [27, 29], [29, 31], [24, 26], [26, 28], [28, 30], [30, 32],
-];
-
 function releaseSession(session, video) {
   if (!session) return;
   session.cancelled = true;
@@ -21,35 +16,9 @@ function releaseSession(session, video) {
   if (video?.srcObject === session.stream) video.srcObject = null;
 }
 
-function drawPose(canvas, video, landmarks = []) {
-  const context = canvas?.getContext('2d');
-  if (!context || !video) return;
-  const width = video.videoWidth || 640;
-  const height = video.videoHeight || 360;
-  if (canvas.width !== width) canvas.width = width;
-  if (canvas.height !== height) canvas.height = height;
-  context.clearRect(0, 0, width, height);
-  context.lineWidth = 3;
-  context.strokeStyle = 'rgba(122, 209, 255, 0.85)';
-  context.fillStyle = 'rgba(255, 209, 112, 0.95)';
-  for (const [startIndex, endIndex] of POSE_CONNECTIONS) {
-    const start = landmarks[startIndex];
-    const end = landmarks[endIndex];
-    if (!start || !end) continue;
-    context.beginPath();
-    context.moveTo(start.x * width, start.y * height);
-    context.lineTo(end.x * width, end.y * height);
-    context.stroke();
-  }
-  landmarks.forEach((landmark) => {
-    context.beginPath();
-    context.arc(landmark.x * width, landmark.y * height, 4, 0, Math.PI * 2);
-    context.fill();
-  });
-}
-
 export function usePoseCamera() {
   const videoRef = useRef(null);
+  const [poseSource] = useState(createPoseTimelineSource);
   const canvasRef = useRef(null);
   const sessionRef = useRef(null);
   const landmarkerRef = useRef(null);
@@ -139,22 +108,15 @@ export function usePoseCamera() {
           reportFraming(checkFraming(landmarks, timestamp));
           setPoseCount(result.landmarks?.length ?? 0);
           drawPose(canvas, video, landmarks);
+          poseSource.push(landmarks, timestamp);
           const elapsed = lastTimestamp ? timestamp - lastTimestamp : 0;
           lastTimestamp = timestamp;
-          let hipDrift = 0;
-          let shoulderTilt = 0;
-          if (landmarks.length >= 25) {
-            shoulderTilt = Math.atan2(
-              landmarks[12].y - landmarks[11].y,
-              landmarks[12].x - landmarks[11].x
-            ) * (180 / Math.PI);
-            hipDrift = ((landmarks[23].x + landmarks[24].x) / 2 - 0.5) * 100;
-          }
+          const metrics = measurePose(landmarks);
           // FPS reflects processed video frames even when nobody is in view.
           setVideoMetrics({
             fps: elapsed > 0 ? Math.round(1000 / elapsed) : 0,
-            hipDrift: Number(hipDrift.toFixed(1)),
-            shoulderTilt: Number(shoulderTilt.toFixed(1)),
+            hipDrift: metrics?.hipDrift ?? 0,
+            shoulderTilt: metrics?.shoulderTilt ?? 0,
           });
         } catch (error) {
           console.error('Pose tracking error:', error);
@@ -174,7 +136,7 @@ export function usePoseCamera() {
       cancelAnimationFrame(frameId);
       drawPose(canvas, video);
     };
-  }, [cameraStatus, modelStatus]);
+  }, [cameraStatus, modelStatus, poseSource]);
 
   const stopCamera = () => {
     releaseSession(sessionRef.current, videoRef.current);
@@ -341,7 +303,7 @@ export function usePoseCamera() {
               : modelStatus === 'error' ? 'Pose model failed to load' : 'Loading pose model...';
 
   return {
-    videoRef, canvasRef, cameraActive, cameraPending, cameraConnected,
+    videoRef, canvasRef, poseSource, cameraActive, cameraPending, cameraConnected,
     cameraStatus, modelStatus, poseStatus, poseCount, videoMetrics,
     cameraDetails, cameras, selectedCamera, setSelectedCamera,
     bodyFraming: cameraActive && modelStatus === 'ready' && !trackingError ? bodyFraming : null,

@@ -125,7 +125,7 @@ test('late END after video completion, telemetry callback reordering and MCU rol
 test('lost END times out without losing data or extending the video', async () => {
   const h = harness();
   h.start(); h.sample(1, 1000);
-  await h.clock.advance(7000);
+  await h.clock.advance(32000);
   const s = h.engine.records[0].session;
   assert.equal(s.sensorStatus, 'incomplete');
   assert.equal(s.videoDurationMs, 5000);

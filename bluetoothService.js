@@ -3,72 +3,11 @@ export const SERVICE_UUID = 'a9081000-17c4-4e70-8c24-174219c76510';
 export const TELEMETRY_UUID = 'a9081001-17c4-4e70-8c24-174219c76510';
 // Verified against CourseCorrector_Swing_BLE/TelemetryProtocol.h.
 export const SWING_EVENT_UUID = 'a9081002-17c4-4e70-8c24-174219c76510';
-export const STRAIN_LABELS = Object.freeze(['Strain7', 'Strain8', 'Strain5', 'Strain6', 'Strain3', 'Strain4', 'Strain1', 'Strain2']);
-
-export function decodePacket(view) {
-  if (!(view instanceof DataView) || view.byteLength !== 20) throw new Error('Expected a 20-byte telemetry packet.');
-  const type = view.getUint8(0) & 15;
-  const version = view.getUint8(0) >> 4;
-  const flags = view.getUint8(1);
-  if (version !== 1 || type < 1 || type > 3 || flags & 0xf0) throw new Error('Invalid telemetry header. Expected Course Corrector BLE v1.');
-  const seq = view.getUint16(2, true);
-  const vector = (offset, scale) => Object.fromEntries(['x', 'y', 'z'].map((axis, i) => [axis, view.getInt16(offset + 2 * i, true) / scale]));
-  if (type === 1) return { type, flags, seq, adc: flags & 1 ? Array.from({ length: 8 }, (_, i) => view.getInt16(4 + 2 * i, true)) : null };
-  if (type === 2) return { type, flags, seq, uptimeMs: view.getUint32(4, true), accel: flags & 2 ? vector(8, 100) : null, gyro: flags & 4 ? vector(14, 10) : null };
-  return { type, flags, seq, benchmark: flags & 8 ? { sps: view.getUint32(4, true), valid: view.getUint32(8, true), errors: view.getUint32(12, true), ageMs: view.getUint32(16, true) } : null };
-}
-
-// Emit only complete snapshots with matching sequence and flags; never mix readings.
-export function createAssembler(onSample, onStats = () => {}, onInvalid = () => {}) {
-  let pending = null, lastSeq = null, good = 0, missing = 0, invalid = 0;
-  const report = () => onStats({ good, missing, invalid });
-  return view => {
-    let packet;
-    try { packet = decodePacket(view); }
-    catch (error) { ++invalid; onInvalid(error.message); report(); return; }
-    if (!pending || pending.seq !== packet.seq) {
-      if (lastSeq !== null) {
-        const step = (packet.seq - lastSeq + 65536) % 65536;
-        if (step === 0 || step >= 32768) return; // Duplicate or stale sequence.
-        missing += step - 1;
-      }
-      if (pending && !pending.complete) ++missing;
-      pending = { seq: packet.seq, flags: packet.flags, parts: {}, complete: false };
-      lastSeq = packet.seq;
-    }
-    if (pending.flags !== packet.flags) {
-      ++invalid;
-      onInvalid('Snapshot flags disagree. Waiting for a complete matching snapshot.');
-      report();
-      return;
-    }
-    if (pending.complete || pending.parts[packet.type]) return;
-    pending.parts[packet.type] = packet;
-    const { 1: adc, 2: motion, 3: rate } = pending.parts;
-    if (adc && motion && rate) {
-      pending.complete = true;
-      ++good;
-      onSample({ seq: packet.seq, flags: packet.flags, uptimeMs: motion.uptimeMs, adc: adc.adc, accel: motion.accel, gyro: motion.gyro, benchmark: rate.benchmark });
-    }
-    report();
-  };
-}
-
-export function decodeSwingEvent(view) {
-  if (!(view instanceof DataView) || view.byteLength !== 20) throw new Error('Expected a 20-byte swing event.');
-  const header = view.getUint8(0);
-  if (![0x11, 0x12].includes(header) || view.getUint8(1) || view.getUint16(2, true)) {
-    throw new Error('Invalid swing event version, type or reserved bytes.');
-  }
-  const event = { type: header === 0x11 ? 'SWING_START' : 'SWING_END',
-    sessionId: view.getUint32(4, true), uptimeMs: view.getUint32(8, true) };
-  if (header === 0x11) {
-    const sensorDurationMs = view.getUint32(12, true), targetHz = view.getUint32(16, true);
-    if (!sensorDurationMs || !targetHz) throw new Error('Swing duration and target rate must be positive.');
-    return { ...event, sensorDurationMs, targetHz };
-  }
-  return { ...event, queuedSamples: view.getUint32(12, true), missedSamples: view.getUint32(16, true) };
-}
+import { createAssembler, decodeSwingEvent } from './src/telemetryDecoder.js';
+export { STRAIN_LABELS, decodePacket, createAssembler, decodeSwingEvent } from './src/telemetryDecoder.js';
+import { ArchiveService } from './src/archiveService.js';
+export const ARCHIVE_CONTROL_UUID = 'a9081003-17c4-4e70-8c24-174219c76510';
+export const ARCHIVE_DATA_UUID = 'a9081004-17c4-4e70-8c24-174219c76510';
 
 // Counts complete snapshots received in a rolling second, independently of ADC rate.
 export class ReceivedRate {
@@ -114,6 +53,7 @@ export class ClubBluetooth {
       status: 'disconnected', deviceName: '', error: '', notice: '', canReconnect: false,
       sample: null, stats: { good: 0, missing: 0, invalid: 0 }, lastReceivedAt: null, protocolError: '',
       receivedHz: 0, invalidEvents: 0, eventError: '', connectionId: 0,
+      operatingMode: 'unknown', ready: false, archiveState: 'Unknown', failedReads: 0,
     };
     this.snapshot = this.state;
   }
@@ -160,13 +100,51 @@ export class ClubBluetooth {
   disconnect = (notice = 'ESP32 disconnected.') => {
     const attempt = this.attempt;
     this.attempt = null;
+    this.archive = null;
+    this.initializing = false;
     this.release(attempt);
-    this.update({ status: 'disconnected', sample: null, lastReceivedAt: null, receivedHz: 0, error: '', protocolError: '', notice });
+    this.update({ status: 'disconnected', ready: false, operatingMode: 'unknown', sample: null, lastReceivedAt: null, receivedHz: 0, error: '', protocolError: '', notice });
   };
 
   dispose = () => {
     this.disconnect('');
     clearTimeout(this.publishTimer);
+  };
+
+  initializeArchive = async () => {
+    const attempt = this.attempt, archive = this.archive;
+    if (!archive || !attempt || this.initializing) return;
+    this.initializing = true;
+    this.update({ status: 'initializing', ready: false, error: '' });
+    try {
+      const metadata = await archive.metadata();
+      this.update({ operatingMode: metadata.archiveOnly ? 'archive' : 'legacy', archiveState: ['None', 'Capturing', 'Complete', 'Aborted'][metadata.state] });
+      if (metadata.state === 1) throw new Error('Firmware is capturing. Keep the club still, then retry initialization.');
+      if (metadata.state === 2 && !metadata.acknowledged) {
+        this.update({ status: 'recovering' });
+        if (!this.recoverArchive) throw new Error('Session storage is not ready. Retry initialization.');
+        await this.recoverArchive(archive, metadata);
+      }
+      archive.check();
+      await archive.setMode(1);
+      archive.check();
+      this.update({ status: 'connected', operatingMode: 'archive', ready: true, error: '',
+        notice: metadata.state === 3 ? 'Previous acquisition was aborted; firmware cannot retrieve it. Archive-only mode verified.' : 'Archive-only mode verified. Ready for a swing.' });
+    } catch (error) {
+      if (this.attempt === attempt) this.update({ status: 'initialization-error', ready: false, error: error.message });
+    } finally { if (this.attempt === attempt) this.initializing = false; }
+  };
+
+  useLegacyMode = async () => {
+    if (!this.archive || this.initializing) return;
+    const archive = this.archive;
+    try {
+      const metadata = await archive.metadata();
+      if (metadata.state === 1 || (metadata.state === 2 && !metadata.acknowledged)) throw new Error('Recover and save the outstanding archive before selecting legacy mode.');
+      await archive.setMode(0);
+      archive.check();
+      this.update({ status: 'connected', operatingMode: 'legacy', ready: true, error: '', notice: 'Explicit legacy mode: live notifications may be lost. Reconnect to restore archive-only mode.' });
+    } catch (error) { this.update({ error: error.message }); }
   };
 
   connect = async (reuse = false) => {
@@ -178,6 +156,7 @@ export class ClubBluetooth {
     this.attempt = attempt;
     let stage = reuse && this.rememberedDevice ? 'connecting' : 'choosing';
     this.update({ status: stage, error: '', notice: '', protocolError: '', sample: null,
+      operatingMode: 'unknown', ready: false, archiveState: 'Unknown', failedReads: 0,
       stats: { good: 0, missing: 0, invalid: 0 }, lastReceivedAt: null,
       receivedHz: 0, invalidEvents: 0, eventError: '', connectionId: attempt.id });
     const current = () => this.attempt === attempt;
@@ -201,6 +180,11 @@ export class ClubBluetooth {
       if (!current()) return;
       attempt.events = await service.getCharacteristic(SWING_EVENT_UUID);
       if (!current()) return;
+      attempt.control = await service.getCharacteristic(ARCHIVE_CONTROL_UUID);
+      if (!current()) return;
+      attempt.data = await service.getCharacteristic(ARCHIVE_DATA_UUID);
+      if (!current()) return;
+      if (!attempt.control.properties.write || !attempt.data.properties.read) throw new Error('Firmware archive characteristics require write with response and read support.');
       if (!attempt.telemetry.properties.notify || !attempt.events.properties.notify) throw new Error('Both ESP32 telemetry and swing event characteristics must support notifications.');
       const rate = new ReceivedRate(this.now());
       const accept = createAssembler(
@@ -223,7 +207,7 @@ export class ClubBluetooth {
           return;
         }
         this.update({ eventError: '' }, true);
-        this.emit(this.eventListeners, { ...event, receivedAt: Date.now(), receivedMonoMs: this.now(), connectionId: attempt.id });
+        this.emit(this.eventListeners, { ...event, mode: this.state.operatingMode, receivedAt: Date.now(), receivedMonoMs: this.now(), connectionId: attempt.id });
       };
       attempt.telemetry.addEventListener('characteristicvaluechanged', attempt.onValue);
       attempt.events.addEventListener('characteristicvaluechanged', attempt.onEvent);
@@ -233,7 +217,9 @@ export class ClubBluetooth {
       if (!current()) return;
       if (!attempt.device.gatt.connected) throw new Error('BLE disconnected during setup. Try reconnecting the ESP32.');
       attempt.rateTimer = setInterval(() => this.update({ receivedHz: rate.value(this.now()) }, true), 100);
-      this.update({ status: 'connected', notice: 'ESP32 connected. Listening for telemetry and automatic swing events.' });
+      this.archive = new ArchiveService(attempt.control, attempt.data, { current,
+        onFailure: () => this.update({ failedReads: this.state.failedReads + 1 }, true) });
+      await this.initializeArchive();
     } catch (error) {
       if (!current()) return;
       this.attempt = null;

@@ -2,7 +2,7 @@ import { SWING_VIDEO_DURATION_MS } from './swingVideoCapture.js';
 
 export const elapsed32 = (later, earlier) => (later - earlier) >>> 0;
 const END_DRAIN_MS = 250;
-const END_TIMEOUT_GRACE_MS = 5000;
+const END_TIMEOUT_GRACE_MS = 30000;
 
 // No signal processing here: this service preserves timestamped diagnostic data.
 export class SwingRecorder {
@@ -33,6 +33,7 @@ export class SwingRecorder {
     for (const listener of this.listeners) listener();
   };
   attach(client, options = {}) {
+    this.acceptEvent = options.acceptEvent ?? (() => true);
     if (options.captureVideo) this.captureVideo = options.captureVideo;
     if (options.persistVideo) this.persistVideo = options.persistVideo;
     this.disposed = false;
@@ -57,6 +58,7 @@ export class SwingRecorder {
     this.publish();
   };
   onEvent = event => {
+    if (!this.acceptEvent()) return;
     if (this.disposed) return;
     if (event.connectionId !== this.connectionId) return;
     if (event.type === 'SWING_START') this.start(event);
@@ -152,6 +154,7 @@ export class SwingRecorder {
     this.publish();
   }
   onSample = sample => {
+    if (!this.acceptEvent()) return;
     if (this.disposed) return;
     this.recentSamples.push(sample);
     if (this.recentSamples.length > 512) this.recentSamples.splice(0, 256);

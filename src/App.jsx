@@ -9,6 +9,12 @@ import { SwingRecorderPanel } from './SwingRecorderPanel';
 import BluetoothPanel from '../BluetoothPanel';
 import brandLogo from './assets/nice-on-golf-emblem.svg';
 
+const workspaceTabs = [
+  { id: 'practice', label: 'Practice' },
+  { id: 'library', label: 'Swing Library' },
+  { id: 'diagnostics', label: 'Diagnostics' },
+];
+
 const shotBlueprints = [
   { x: -62, y: 34, clubSpeed: 103.4, faceAngle: -2.8, confidence: 94 },
   { x: 24, y: -20, clubSpeed: 105.1, faceAngle: 0.8, confidence: 97 },
@@ -62,19 +68,34 @@ function App() {
   const [nextBlueprintIndex, setNextBlueprintIndex] = useState(0);
   const [showLogo, setShowLogo] = useState(true);
   const [showShotMenu, setShowShotMenu] = useState(false);
+  const [activeTab, setActiveTab] = useState('practice');
+  const openDiagnostics = () => {
+    setActiveTab('diagnostics');
+    document.getElementById('diagnostics-tab')?.focus();
+  };
+  const handleTabKeyDown = (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const index = workspaceTabs.findIndex(tab => tab.id === activeTab);
+    const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? workspaceTabs.length - 1
+      : (index + (event.key === 'ArrowRight' ? 1 : -1) + workspaceTabs.length) % workspaceTabs.length;
+    const next = workspaceTabs[nextIndex].id;
+    setActiveTab(next);
+    document.getElementById(`${next}-tab`)?.focus();
+  };
   const previewPanelRef = useRef(null);
   const fullscreenButtonRef = useRef(null);
   const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
   const [fullscreenBusy, setFullscreenBusy] = useState(false);
   const [fullscreenError, setFullscreenError] = useState('');
   const {
-    videoRef, canvasRef, cameraActive, cameraPending, cameraConnected,
+    videoRef, canvasRef, poseSource, cameraActive, cameraPending, cameraConnected,
     cameraStatus, modelStatus, poseStatus, poseCount, videoMetrics, videoError,
     cameraDetails, cameras, selectedCamera, setSelectedCamera, bodyFraming,
     startCamera, stopCamera, resumeCamera,
   } = usePoseCamera();
-  const recording = useSwingVideos(videoRef);
-  const swingRecorder = useSwingRecorder(club.client, videoRef, recording.refresh);
+  const recording = useSwingVideos(videoRef, poseSource);
+  const swingRecorder = useSwingRecorder(club.client, videoRef, recording.refresh, poseSource);
   const recentEntries = [...shots, ...recording.videos].sort((a, b) => b.createdAt - a.createdAt).slice(0, 3);
   const stopCameraAndRecording = () => {
     swingRecorder.stopVideos();
@@ -228,9 +249,16 @@ function App() {
         </div>
       </header>
 
+      <div className="workspace-tabs" role="tablist" aria-label="App workspace" onKeyDown={handleTabKeyDown}>
+        {workspaceTabs.map(tab => <button key={tab.id} id={`${tab.id}-tab`} role="tab"
+          aria-selected={activeTab === tab.id} aria-controls={`${tab.id}-panel`} tabIndex={activeTab === tab.id ? 0 : -1}
+          onClick={() => setActiveTab(tab.id)}>{tab.label}</button>)}
+      </div>
+
+      {/* Keep the preview mounted so tab changes cannot interrupt capture. */}
+      <main id="practice-panel" className="workspace-panel" role="tabpanel" aria-labelledby="practice-tab" hidden={activeTab !== 'practice'} tabIndex={0}>
       <BluetoothPanel club={club} />
-      <SwingRecorderPanel recorder={swingRecorder} cameraActive={cameraActive} />
-      <main className="dashboard-grid">
+      <div className="dashboard-grid">
         <section className="session-overview" aria-label="Session overview">
           <article className="score-card">
             <div className="score-ring" style={{ '--score': `${consistencyScore}%` }}>
@@ -353,7 +381,6 @@ function App() {
                     : recording.phase === 'saving' ? 'Saving video…' : 'Record 8s test'}
               </button>
             </div>
-            <span className="camera-status">{poseStatus}</span>
           </div>
           {cameras.length > 1 && (
             <label className="camera-selector">Camera
@@ -364,9 +391,6 @@ function App() {
             </label>
           )}
           <div className="video-stats">
-            <article><span>Model</span><strong className={modelStatus === 'ready' ? 'text-mint' : ''}>{modelStatus === 'ready' ? 'Pose ready' : modelStatus === 'error' ? 'Unavailable' : 'Loading...'}</strong></article>
-            <article><span>Poses tracked</span><strong>{poseCount}<small> / 1</small></strong></article>
-            <article><span>FPS</span><strong>{videoMetrics.fps}</strong></article>
             <article><span>Hip drift</span><strong>{videoMetrics.hipDrift}<small>%</small></strong></article>
             <article><span>Shoulder tilt</span><strong>{videoMetrics.shoulderTilt}<small>°</small></strong></article>
           </div>
@@ -383,9 +407,6 @@ function App() {
             {recording.unsaved && <button className="secondary-button" onClick={() => setShowShotMenu(true)}>Recover unsaved video</button>}
           </div>
           </div>
-          {cameraDetails && !cameraActive && (
-            <details className="camera-diagnostics"><summary>Camera diagnostics</summary><pre>{JSON.stringify(cameraDetails, null, 2)}</pre></details>
-          )}
         </section>
 
         <section className="panel recent-panel">
@@ -421,7 +442,29 @@ function App() {
           </div>
           <p className="flight-note">For right-handed players: fade moves right, draw moves left.</p>
         </section>
+      </div>
       </main>
+      <section id="library-panel" className="workspace-panel" role="tabpanel" aria-labelledby="library-tab" hidden={activeTab !== 'library'} tabIndex={0}>
+        <SwingRecorderPanel recorder={swingRecorder} cameraActive={cameraActive} onOpenDiagnostics={openDiagnostics} />
+      </section>
+      <section id="diagnostics-panel" className="workspace-panel diagnostics-workspace" role="tabpanel" aria-labelledby="diagnostics-tab" hidden={activeTab !== 'diagnostics'} tabIndex={0}>
+        <div className="workspace-heading"><h2>Diagnostics</h2><p>Connection health, camera tracking, and sensor capture details. Recording continues while you’re here.</p></div>
+        <BluetoothPanel club={club} diagnostics />
+        <section className="panel" aria-label="Camera diagnostics">
+          <div className="panel-header"><h2>Camera &amp; tracking</h2><span className={`badge ${cameraActive ? 'badge-live' : 'badge-neutral'}`}>{cameraActive ? 'Camera active' : 'Camera inactive'}</span></div>
+          <div className="club-readings">
+            <div><span>Camera state</span><strong>{cameraStatus}</strong></div>
+            <div><span>Model</span><strong>{modelStatus === 'ready' ? 'Pose ready' : modelStatus === 'error' ? 'Unavailable' : 'Loading...'}</strong></div>
+            <div><span>Tracking status</span><strong>{poseStatus}</strong></div>
+            <div><span>Poses tracked</span><strong>{poseCount} / 1</strong></div>
+            <div><span>FPS</span><strong>{videoMetrics.fps}</strong></div>
+          </div>
+          {videoError && <p className="club-warning">{videoError}</p>}
+          {cameraDetails ? <details className="camera-diagnostics"><summary>Camera details</summary><pre>{JSON.stringify(cameraDetails, null, 2)}</pre></details>
+            : <p className="club-note">Start the camera in Practice to inspect camera details.</p>}
+        </section>
+        <SwingRecorderPanel recorder={swingRecorder} cameraActive={cameraActive} diagnostics />
+      </section>
       <footer className="app-footer"><span><i />{cameraActive ? 'Camera connected' : 'Ready to practice'}</span><span>Live pose analysis · Simulated swing data</span></footer>
 
       {showShotMenu && (
@@ -440,7 +483,7 @@ function App() {
             <section className="video-library" aria-label="Saved swing videos">
               <h3>Saved videos · {recording.videos.length}/{MAX_VIDEOS}</h3>
               <p className="storage-note">Stored in this browser on this device. Clearing site data or browser storage cleanup can remove videos. Download any you want to keep. Reset session keeps saved videos.</p>
-              <p className="storage-note">Timed recording tests capture camera video without audio or the pose overlay. Impact detection and swing measurements are not attached yet.</p>
+              <p className="storage-note">New recordings retain the pose overlay, hip drift and shoulder tilt when camera tracking is available. Download pose data alongside the original video to keep these measurements.</p>
               {recording.error && <p className="recording-error" role="alert">{recording.error}</p>}
               {recording.unsaved && <div className="unsaved-video">
                 <p role="alert">This recording is only in memory. Download it or retry saving before leaving.</p>

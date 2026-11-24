@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { STRAIN_LABELS } from './bluetoothService.js';
 
-export default function BluetoothPanel({ club }) {
+export default function BluetoothPanel({ club, diagnostics = false }) {
   const [now, setNow] = useState(() => Date.now());
-  const connected = club.status === 'connected';
+  const connected = ['connected', 'initializing', 'recovering', 'initialization-error'].includes(club.status);
   const pending = ['choosing', 'connecting'].includes(club.status);
   useEffect(() => {
     if (!connected) return;
@@ -12,14 +12,15 @@ export default function BluetoothPanel({ club }) {
   }, [connected]);
   const ageMs = club.lastReceivedAt === null ? null : Math.max(0, now - club.lastReceivedAt);
   const stale = ageMs !== null && ageMs >= 2000;
+  const archiveCapture = connected && club.operatingMode === 'archive' && !club.ready;
   const data = connected && !stale ? club.sample : null;
-  const telemetryStatus = !connected ? 'Offline' : stale ? 'Stalled' : data ? 'Receiving' : 'Waiting for snapshots';
+  const telemetryStatus = !connected ? 'Offline' : stale ? archiveCapture ? 'Paused during archive capture / transfer' : 'Stalled' : data ? 'Receiving' : 'Waiting for snapshots';
   const vector = values => values ? ['x', 'y', 'z'].map(axis => values[axis].toFixed(2)).join(' / ') : '—';
 
   return (
-    <section className="panel club-panel" aria-label="Smart club Bluetooth">
+    <section className="panel club-panel" aria-label={diagnostics ? 'Bluetooth diagnostics' : 'Smart club Bluetooth'}>
       <div className="club-heading">
-        <div><p className="eyebrow">ESP32 / Bluetooth LE</p><h2>Smart club</h2></div>
+        <div><p className="eyebrow">{diagnostics ? 'ESP32 / Bluetooth LE' : 'Device connection'}</p><h2>{diagnostics ? 'Bluetooth diagnostics' : 'Smart club'}</h2></div>
         <span className={`badge ${connected ? 'badge-live' : 'badge-neutral'}`} role="status">
           <i />{connected ? `Connected · ${club.deviceName}` : pending ? 'Connecting…' : 'Disconnected'}
         </span>
@@ -34,19 +35,30 @@ export default function BluetoothPanel({ club }) {
           </>}
         </div>
       </div>
-      <p className="club-note">Course Corrector BLE v1 · Telemetry: <strong>{telemetryStatus}</strong></p>
+      {diagnostics && <p className="club-note">Course Corrector BLE v1 · Telemetry: <strong>{telemetryStatus}</strong></p>}
+      {!diagnostics && connected && <p className="club-note">{club.ready ? 'Ready to capture. Hold the club still between swings.' : 'Preparing your club. Wait before your next swing.'}</p>}
+      {diagnostics && connected && <div className="club-readings">
+        <div><span>Operating mode</span><strong>{club.operatingMode === 'archive' ? 'Archive-only' : club.operatingMode}</strong></div>
+        <div><span>Application connection state</span><strong>{club.status}</strong></div>
+        <div><span>Archive availability</span><strong>{club.archiveState}</strong></div>
+        <div><span>Microcontroller readiness</span><strong>{club.ready ? 'Transfer ready; hold still to rearm' : 'Not ready for another swing'}</strong></div>
+      </div>}
+      {club.status === 'initialization-error' && <div className="club-actions">
+        <button className="primary-button" onClick={() => club.client.initializeArchive()}>Retry initialization / recovery</button>
+        <button className="secondary-button" onClick={() => club.client.useLegacyMode()}>Use legacy streaming explicitly</button>
+      </div>}
       {club.supportError && <p className="club-warning" role="status">{club.supportError}</p>}
       {club.error && <p className="club-warning" role="alert">{club.error}</p>}
-      {club.notice && <p className="club-note" role="status">{club.notice}</p>}
+      {diagnostics && club.notice && <p className="club-note" role="status">{club.notice}</p>}
       {!connected && !pending && !club.supportError && <p className="club-note">Power on the flashed ESP32, then select it in the browser’s Bluetooth chooser.</p>}
       {pending && <p className="club-note">{club.status === 'choosing' ? 'Select the ESP32 in the browser’s Bluetooth chooser.' : 'Discovering the ESP32 service and enabling notifications. Cancel and retry if the board does not respond.'}</p>}
-      {connected && <details className="club-telemetry" open>
+      {diagnostics && connected && <details className="club-telemetry" open>
         <summary>Live telemetry · {telemetryStatus}</summary>
         <div className="club-readings">
           <div><span>Acceleration X / Y / Z (g)</span><strong>{vector(data?.accel)}</strong></div>
           <div><span>Gyroscope X / Y / Z (°/s)</span><strong>{vector(data?.gyro)}</strong></div>
           <div><span>Complete snapshots</span><strong>{club.stats.good}</strong></div>
-          <div><span>Missing / incomplete observed</span><strong>{club.stats.missing}</strong></div>
+          <div><span>Live sequence gaps (includes archived slots)</span><strong>{club.stats.missing}</strong></div>
           <div><span>Invalid packets</span><strong>{club.stats.invalid}</strong></div>
           <div><span>Received BLE telemetry rate</span><strong>{club.receivedHz.toFixed(1)} Hz</strong></div>
           <div><span>Invalid swing events</span><strong>{club.invalidEvents}</strong></div>
@@ -69,8 +81,8 @@ export default function BluetoothPanel({ club }) {
         </div>
         {club.protocolError && <p className="club-warning" role="alert">{club.protocolError}</p>}
         {club.eventError && <p className="club-warning" role="alert">{club.eventError}</p>}
-        {stale && <p className="club-warning" role="status">No complete snapshot for two seconds. Check the ESP32 or reconnect.</p>}
-        <p className="club-note">10 Hz idle / 200 Hz active target. These snapshots are not the full ADC waveform. Voltage assumes a nominal ±5 V range. Unavailable or stale readings are shown as —.</p>
+        {stale && !archiveCapture && <p className="club-warning" role="status">No complete snapshot for two seconds. Check the ESP32 or reconnect.</p>}
+        <p className="club-note">10 Hz idle notifications / 200 Hz local swing acquisition. Active snapshots are retrieved after capture in archive-only mode. Live sequence gaps include intentionally unnotified archive slots and are not a packet-loss estimate. These snapshots are not the full ADC waveform. Voltage assumes a nominal ±5 V range.</p>
         <p className="club-note">Swing metrics and the impact map currently use simulated data.</p>
       </details>}
     </section>
