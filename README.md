@@ -104,7 +104,12 @@ Open **Recent swings → View all** to play, download, or delete saved videos.
 Recordings use IndexedDB and survive reloads in the same browser and site origin.
 The library holds up to **10 videos**, with a **25 MB per-clip limit**; when full,
 delete a video before recording another. Existing recordings are never automatically
-replaced. Reset session only clears simulated metrics, keeping the video library.
+replaced. **Reset session** asks for confirmation, then permanently clears saved
+videos, automatic swing sessions (including sensor data and videos), and simulated
+metrics for the current browser/site origin. It discards active recordings,
+disconnects the camera and smart club, and returns to Practice with a blank slate.
+Download anything you want to keep before resetting. This does not erase an
+unacknowledged archive still on the ESP32; reconnecting can recover that archive.
 
 The browser chooses a supported WebM or MP4 format. New manual and automatic
 recordings save a timestamped MediaPipe pose timeline alongside the camera video.

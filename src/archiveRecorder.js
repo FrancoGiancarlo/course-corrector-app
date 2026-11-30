@@ -152,6 +152,7 @@ export class ArchiveRecorder {
     this.publish();
   }
   save(record) {
+    if (this.disposed) return Promise.resolve();
     const copy = structuredClone(record.session);
     copy.persisted = true; copy.storageError = '';
     copy.sensorPersisted = copy.validation.integrityValid && copy.measurements.length === copy.acquisition.capturedSnapshots;

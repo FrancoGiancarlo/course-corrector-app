@@ -346,6 +346,19 @@ try {
   console.log('PASS: Practice, Swing Library, and Diagnostics isolated; keyboard tab navigation, uninterrupted camera and capture across all three tabs, desktop/mobile layout, exports retained in Diagnostics.');
   console.log('PASS: archive 400/400 and 390/400, truncated-read retry, persist-before-ACK, automatic 5s MediaRecorder, playback, CSV/JSON/binary exports, reload persistence, reconnect mode reset, missing-event recovery.');
 
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Reset session' }).click();
+  await page.getByText('Session reset. All saved videos and swing history have been cleared.', { exact: true }).waitFor();
+  assert.equal(await practiceTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await page.locator('.swing-session').count(), 0);
+  assert.equal(await page.locator('.saved-video').count(), 0);
+  await page.reload();
+  await libraryTab.click();
+  assert.equal(await library.locator('.swing-session').count(), 0);
+  await diagnosticsTab.click();
+  assert.equal(await capturePanel.locator('.swing-session').count(), 0);
+  console.log('PASS: reset clears automatic session videos and sensor-only history, returns to Practice, and remains empty after reload');
+
   const unsupported = await browser.newPage();
   await unsupported.route('**/models/**', (route) => route.abort());
   await unsupported.route('https://cdn.jsdelivr.net/**', (route) => route.abort());

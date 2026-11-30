@@ -71,3 +71,7 @@ export function saveVideo(video) {
 export function deleteVideo(id) {
   return transact('readwrite', (store) => { store.delete(id); });
 }
+
+export function clearVideos() {
+  return transact('readwrite', (store) => { store.clear(); });
+}

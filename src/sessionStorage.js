@@ -22,3 +22,4 @@ async function transact(mode, action) {
 }
 export const saveSession = session => transact('readwrite', store => store.put(session));
 export const listSessions = () => transact('readonly', store => store.getAll());
+export const clearSessions = () => transact('readwrite', store => store.clear());

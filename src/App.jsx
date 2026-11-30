@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { usePoseCamera } from './usePoseCamera';
 import { useSwingVideos } from './useSwingVideos';
 import { SwingVideo } from './SwingVideo';
-import { MAX_VIDEOS } from './swingVideoStore';
+import { clearVideos, MAX_VIDEOS } from './swingVideoStore';
+import { clearSessions } from './sessionStorage';
 import { useClubBluetooth } from './useClubBluetooth';
 import { useSwingRecorder } from './useSwingRecorder';
 import { SwingRecorderPanel } from './SwingRecorderPanel';
@@ -62,13 +63,15 @@ const createShot = (blueprint, index) => {
   };
 };
 
-function App() {
+function Workspace({ onReset, resetMessage }) {
   const club = useClubBluetooth();
   const [shots, setShots] = useState([]);
   const [nextBlueprintIndex, setNextBlueprintIndex] = useState(0);
   const [showLogo, setShowLogo] = useState(true);
   const [showShotMenu, setShowShotMenu] = useState(false);
   const [activeTab, setActiveTab] = useState('practice');
+  const [resetting, setResetting] = useState(false);
+  const resetInProgress = useRef(false);
   const openDiagnostics = () => {
     setActiveTab('diagnostics');
     document.getElementById('diagnostics-tab')?.focus();
@@ -165,9 +168,23 @@ function App() {
     setNextBlueprintIndex((currentIndex) => currentIndex + 1);
   };
 
-  const resetSession = () => {
-    setShots([]);
-    setNextBlueprintIndex(0);
+  const resetSession = async () => {
+    if (resetInProgress.current || !window.confirm('Reset session and permanently delete all saved videos, swing sessions, and simulated swings in this browser? Any recording in progress will be discarded, and the camera and smart club will disconnect. Download anything you want to keep first.')) return;
+    resetInProgress.current = true;
+    setResetting(true);
+    try {
+      const pending = [recording.prepareForReset(), swingRecorder.prepareForReset()];
+      club.disconnect();
+      stopCamera();
+      await Promise.all(pending);
+      // Wait for both stores, including failures, before mounting a new workspace.
+      const results = await Promise.allSettled([clearVideos(), clearSessions()]);
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) throw failure.reason;
+      onReset({ error: false, text: 'Session reset. All saved videos and swing history have been cleared.' });
+    } catch (error) {
+      onReset({ error: true, text: `Reset could not clear all history: ${error.message} Please retry Reset session. Any remaining history is shown below.` });
+    }
   };
 
   const totalShots = shots.length;
@@ -215,7 +232,9 @@ function App() {
     : 'conic-gradient(rgba(255,255,255,0.1) 0% 100%)';
 
   return (
-    <div className="app-shell">
+    <>
+    {resetting && <p className="reset-notice" role="status">Clearing videos and session history…</p>}
+    <div className="app-shell" inert={resetting} aria-busy={resetting}>
       <header className="topbar">
         <div className="brand">
           <div className="brand-lockup">
@@ -242,12 +261,14 @@ function App() {
         </div>
         <div className="header-actions">
           <span className={`device-status ${club.status === 'connected' ? 'club-online' : ''}`}><i />{club.status === 'connected' ? 'Smart club connected' : 'Smart club offline'}</span>
-          <button className="secondary-button" onClick={resetSession} disabled={!totalShots}>Reset session</button>
+          <button className="secondary-button" onClick={resetSession} disabled={resetting}>Reset session</button>
           <button className="primary-button" onClick={simulateDetection}>
             <span aria-hidden="true">+</span> Simulate swing
           </button>
         </div>
       </header>
+
+      {resetMessage && <p className="reset-notice" role={resetMessage.error ? 'alert' : 'status'}>{resetMessage.text}</p>}
 
       <div className="workspace-tabs" role="tablist" aria-label="App workspace" onKeyDown={handleTabKeyDown}>
         {workspaceTabs.map(tab => <button key={tab.id} id={`${tab.id}-tab`} role="tab"
@@ -482,7 +503,7 @@ function App() {
 
             <section className="video-library" aria-label="Saved swing videos">
               <h3>Saved videos · {recording.videos.length}/{MAX_VIDEOS}</h3>
-              <p className="storage-note">Stored in this browser on this device. Clearing site data or browser storage cleanup can remove videos. Download any you want to keep. Reset session keeps saved videos.</p>
+              <p className="storage-note">Stored in this browser on this device. Reset session permanently deletes all saved videos and swing history. Download any you want to keep first.</p>
               <p className="storage-note">New recordings retain the pose overlay, hip drift and shoulder tilt when camera tracking is available. Download pose data alongside the original video to keep these measurements.</p>
               {recording.error && <p className="recording-error" role="alert">{recording.error}</p>}
               {recording.unsaved && <div className="unsaved-video">
@@ -541,7 +562,12 @@ function App() {
         </div>
       )}
     </div>
+    </>
   );
 }
 
-export default App;
+export default function App() {
+  const [workspace, setWorkspace] = useState({ version: 0, message: null });
+  return <Workspace key={workspace.version} resetMessage={workspace.message}
+    onReset={message => setWorkspace(current => ({ version: current.version + 1, message }))} />;
+}

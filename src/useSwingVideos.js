@@ -15,6 +15,8 @@ export function useSwingVideos(videoRef, poseSource) {
   const active = useRef(null);
   const mounted = useRef(false);
   const writing = useRef(false);
+  const pendingWrite = useRef(null);
+  const resetting = useRef(false);
   const supported = typeof MediaRecorder !== 'undefined';
 
   const refresh = useCallback(async () => {
@@ -59,12 +61,13 @@ export function useSwingVideos(videoRef, poseSource) {
   }, [phase, unsaved]);
 
   const persist = async (clip) => {
-    if (writing.current) return;
+    if (writing.current || resetting.current) return;
     writing.current = true;
     setPhase('saving');
     setError('');
     try {
-      await saveVideo(clip);
+      pendingWrite.current = saveVideo(clip);
+      await pendingWrite.current;
       if (mounted.current) {
         setVideos((current) => [clip, ...current.filter((video) => video.id !== clip.id)]
           .sort((a, b) => b.createdAt - a.createdAt));
@@ -102,7 +105,7 @@ export function useSwingVideos(videoRef, poseSource) {
   };
 
   const startTest = () => {
-    if (active.current || writing.current || unsaved || !loaded || videos.length >= MAX_VIDEOS) return;
+    if (resetting.current || active.current || writing.current || unsaved || !loaded || videos.length >= MAX_VIDEOS) return;
     setError('');
     setNotice('');
     if (!supported) {
@@ -211,9 +214,25 @@ export function useSwingVideos(videoRef, poseSource) {
     }
   };
 
+  const prepareForReset = async () => {
+    resetting.current = true;
+    const session = active.current;
+    if (session) {
+      // Discard instead of invoking Stop & save during a reset.
+      session.cancelled = true;
+      session.poseRecording?.stop();
+      clearInterval(session.timer);
+      if (session.recorder?.state !== 'inactive') session.recorder?.stop();
+      session.stream?.getTracks().forEach(track => track.stop());
+      active.current = null;
+    }
+    // A save already in flight must finish before storage is cleared.
+    await Promise.allSettled([pendingWrite.current]);
+  };
+
   return {
     videos, loaded, phase, seconds, error, notice, unsaved, supported, deleting,
-    startTest, stopRecording, removeVideo, refresh,
+    startTest, stopRecording, removeVideo, refresh, prepareForReset,
     retrySave: () => unsaved && persist(unsaved),
     discardUnsaved: () => { setUnsaved(null); setError(''); },
   };

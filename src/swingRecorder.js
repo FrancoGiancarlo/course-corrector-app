@@ -45,6 +45,7 @@ export class SwingRecorder {
     return () => { subscriptions.forEach(unsubscribe => unsubscribe()); this.dispose(); };
   }
   onConnection = state => {
+    if (this.disposed) return;
     const lost = this.connectionId !== null && (state.connectionId !== this.connectionId || state.status === 'disconnected');
     if (lost) {
       for (const record of this.records) if (!record.sensorClosed) {
@@ -195,6 +196,7 @@ export class SwingRecorder {
     this.publish();
   }
   async maybeFinish(record) {
+    if (this.disposed) return;
     const session = record.session;
     session.status = !record.sensorClosed ? 'RECORDING_SENSORS_AND_VIDEO' : !record.videoDone ? 'RECORDING_VIDEO' : 'PROCESSING';
     if (!record.sensorClosed || !record.videoDone || record.finishing) return;

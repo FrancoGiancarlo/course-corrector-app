@@ -61,9 +61,11 @@ try {
   assert.equal(await page.locator('.saved-video').count(), 1);
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('button', { name: 'Simulate swing' }).click();
+  page.once('dialog', dialog => dialog.dismiss());
   await page.getByRole('button', { name: 'Reset session' }).click();
   assert.match(await page.locator('.recording-info').innerText(), /1\/10/);
-  console.log('PASS: video playback, download, reload persistence, and session reset preservation');
+  assert.equal(await page.locator('.shot-number').count(), 1);
+  console.log('PASS: video playback, download, reload persistence, and cancelled reset preserves history');
 
   await page.getByRole('button', { name: 'Start Camera', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('.video-empty'));
@@ -135,6 +137,56 @@ try {
   await page.getByRole('button', { name: /View all/ }).click();
   assert.equal(await page.locator('.shot-menu').evaluate((menu) => menu.scrollWidth <= menu.clientWidth), true);
   await page.screenshot({ path: '.camera-check.local/video-library.png', fullPage: true });
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+  // Confirmed reset removes saved videos even when no simulated shots exist.
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('.recording-info').textContent.includes('10/10'));
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Reset session' }).click();
+  await page.getByText('Session reset. All saved videos and swing history have been cleared.', { exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector('.recording-info').textContent.includes('0/10'));
+  assert.equal(await page.evaluate(async () => (await (await import('/src/swingVideoStore.js')).listVideos()).length), 0);
+  await page.reload();
+  await page.getByRole('button', { name: /View all/ }).click();
+  assert.equal(await page.locator('.saved-video').count(), 0);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  console.log('PASS: reset clears the full video library with no simulated shots and stays empty after reload');
+
+  // A reset during countdown or capture must not save a late onstop callback.
+  for (const capture of [false, true]) {
+    await page.getByRole('button', { name: 'Start Camera', exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector('.video-empty'));
+    await recordButton.click();
+    if (capture) {
+      await page.getByRole('button', { name: /Stop & save/ }).waitFor();
+      await page.waitForTimeout(800);
+    }
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Reset session' }).click();
+    await page.getByText('Session reset. All saved videos and swing history have been cleared.', { exact: true }).waitFor();
+    await page.waitForTimeout(1200);
+    assert.equal(await page.getByRole('button', { name: 'Start Camera', exact: true }).count(), 1);
+    assert.equal(await page.evaluate(async () => (await (await import('/src/swingVideoStore.js')).listVideos()).length), 0);
+  }
+  console.log('PASS: reset discards countdown and active video capture without recreating deleted videos');
+
+  // Storage failures must not claim a successful reset; the next reset can retry.
+  await page.evaluate(() => {
+    window.originalTransaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (...args) {
+      if (args[1] === 'readwrite') throw new DOMException('Test storage failure', 'UnknownError');
+      return window.originalTransaction.apply(this, args);
+    };
+  });
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Reset session' }).click();
+  await page.getByRole('alert').filter({ hasText: 'Reset could not clear all history' }).waitFor();
+  await page.evaluate(() => { IDBDatabase.prototype.transaction = window.originalTransaction; });
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Reset session' }).click();
+  await page.getByText('Session reset. All saved videos and swing history have been cleared.', { exact: true }).waitFor();
+  console.log('PASS: failed storage reset reports an error and supports retry');
   assert.deepEqual(errors, []);
   console.log('PASS: desktop/mobile layout and no uncaught browser errors');
 } finally {
