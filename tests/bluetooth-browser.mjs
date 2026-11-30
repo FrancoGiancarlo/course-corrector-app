@@ -166,7 +166,7 @@ try {
   await panel.getByText(/Archive-only mode verified/).waitFor();
   await panel.getByText('Live telemetry · Waiting for snapshots', { exact: true }).waitFor();
   await emit(snapshot().slice(0, 2));
-  assert.equal(await metric('Acceleration X / Y / Z (g)').innerText(), '—');
+  assert.equal(await metric('Acceleration X / Y / Z (g)').innerText(), 'N/A');
   await emit(snapshot().slice(2));
   await panel.getByText('-0.10 / 0.00 / 1.00', { exact: true }).waitFor();
   assert.equal(await metric('Gyroscope X / Y / Z (°/s)').innerText(), '12.30 / -12.30 / 3276.70');
@@ -184,13 +184,13 @@ try {
   await panel.getByRole('alert').waitFor({ state: 'hidden' });
   assert.equal(await metric('Live sequence gaps (includes archived slots)').innerText(), '1');
   await panel.getByText('Live telemetry · Stalled', { exact: true }).waitFor({ timeout: 5000 });
-  assert.equal(await metric('Acceleration X / Y / Z (g)').innerText(), '—');
+  assert.equal(await metric('Acceleration X / Y / Z (g)').innerText(), 'N/A');
   assert.deepEqual(await rows.first().locator('th, td').allTextContents(), ['AIN1', 'Strain7', '—', '—']);
   assert.equal(await metric('Measured live ADC rate').innerText(), 'Not available');
   // Fresh packets with invalid sensor flags must not restore old readings.
   await emit(snapshot(45, 4));
   await panel.getByText('Live telemetry · Receiving', { exact: true }).waitFor();
-  assert.equal(await metric('Acceleration X / Y / Z (g)').innerText(), '—');
+  assert.equal(await metric('Acceleration X / Y / Z (g)').innerText(), 'N/A');
   assert.equal(await metric('Gyroscope X / Y / Z (°/s)').innerText(), '12.30 / -12.30 / 3276.70');
   assert.equal(await rows.first().locator('td').nth(1).innerText(), '—');
   await page.evaluate(() => window.bleMock.drop());
@@ -203,6 +203,21 @@ try {
   assert.equal(await page.evaluate(() => window.bleMock.selections), 2);
   assert.equal(await metric('Complete snapshots').innerText(), '1');
   assert.equal(await metric('Invalid packets').innerText(), '0');
+  const accelerometer = panel.getByRole('region', { name: 'Live accelerometer' });
+  const high = snapshot(1, 31);
+  [20000, -19975, 50].forEach((value, i) => high[1].setInt16(8 + 2 * i, value, true));
+  await emit(high);
+  await accelerometer.getByText('+400.00 g', { exact: true }).waitFor();
+  await accelerometer.getByText('-399.50 g', { exact: true }).waitFor();
+  assert.equal(await accelerometer.getByText('50 counts/g', { exact: true }).count(), 1);
+  assert.equal(await accelerometer.getByText('±400 g (v5 configuration)', { exact: true }).count(), 1);
+  assert.equal(await accelerometer.getByText(`${Math.hypot(400, -399.5, 1).toFixed(2)} g`, { exact: true }).count(), 1);
+  assert.equal(await panel.getByRole('alert').count(), 0);
+  await emit(snapshot(2, 29));
+  await accelerometer.getByText('Unavailable — invalid sensor reading', { exact: true }).waitFor();
+  assert.equal(await accelerometer.getByText('N/A', { exact: true }).count(), 5);
+  await emit(snapshot(3, 31));
+  await accelerometer.getByText('VALID', { exact: true }).waitFor();
   await page.screenshot({ path: '.camera-check.local/bluetooth-desktop.png', fullPage: true });
   await page.setViewportSize({ width: 375, height: 812 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -232,7 +247,11 @@ try {
   assert.equal(await libraryCapture.getByText(/snapshots/).count(), 0);
   await diagnosticsTab.click();
   assert.equal(await page.evaluate(() => document.querySelector('.pose-video') === window.originalPreview && window.originalPreview.srcObject === window.originalStream && window.originalStream.getVideoTracks()[0].readyState === 'live'), true);
-  const packets = Array.from({ length: 400 }, (_, i) => snapshot(i, 15, 1000 + i * 5).map(view => [...new Uint8Array(view.buffer)]));
+  const packets = Array.from({ length: 400 }, (_, i) => {
+    const parts = snapshot(i, 31, 1000 + i * 5);
+    if (i === 123) [20000, 0, 0].forEach((value, axis) => parts[1].setInt16(8 + 2 * axis, value, true));
+    return parts.map(view => [...new Uint8Array(view.buffer)]);
+  });
   await page.evaluate(groups => { window.bleMock.frames = groups; }, packets);
   await page.waitForTimeout(2000);
   await emitEvent(swingEvent(2, 42, 3000, 400, 0));
@@ -271,6 +290,13 @@ try {
   assert.deepEqual(metadata.video.poseTrack.frames[0].metrics, { hipDrift: 10, shoulderTilt: 14 });
   assert.equal(metadata.transfer.acknowledged, true);
   assert.equal(metadata.validation.endToEndCompleteness, 100);
+  assert.equal(metadata.accelerationSummary.peakAccelerationG, 400);
+  assert.equal(metadata.accelerationSummary.peakSequence, 123);
+  assert.equal(metadata.accelerationSummary.peakTimestampMs, 1615);
+  assert.equal(metadata.accelerationSummary.validFrames, 400);
+  const accelerationSummary = capturePanel.getByRole('region', { name: 'Swing 42 acceleration summary' });
+  assert.equal(await accelerationSummary.getByText('400.00 g', { exact: true }).count(), 1);
+  assert.equal(await accelerationSummary.getByText('3922.66 m/s²', { exact: true }).count(), 1);
   const binaryDownload = page.waitForEvent('download');
   await capturePanel.getByRole('button', { name: 'Export original binary', exact: true }).click();
   assert.equal((await readFile(await (await binaryDownload).path())).length, 24000);
@@ -291,13 +317,14 @@ try {
   assert.equal(await library.getByText('14.0°', { exact: true }).count(), 1);
   await diagnosticsTab.click();
   await capturePanel.getByText(/Swing 42.*400\/400 snapshots/).waitFor();
+  assert.equal(await accelerationSummary.getByText('400.00 g', { exact: true }).count(), 1);
   const persistedDownload = page.waitForEvent('download');
   await capturePanel.getByRole('button', { name: 'Export sensor CSV', exact: true }).click();
   assert.equal((await readFile(await (await persistedDownload).path(), 'utf8')).trim().split('\r\n').length, 401);
   // Recovery on connect with missing START/END, one truncated long read and 390/400 acquisition.
   await page.evaluate(groups => {
     Object.assign(window.bleMock, { frames: groups.slice(0, 390), archiveState: 2, sessionId: 43, truncateOnce: true });
-  }, packets);
+  }, Array.from({ length: 400 }, (_, i) => snapshot(i, i === 0 ? 13 : 15, 1000 + i * 5).map(view => [...new Uint8Array(view.buffer)])));
   await page.getByRole('button', { name: 'Connect ESP32', exact: true }).click();
   await panel.getByText(/Archive-only mode verified/).waitFor();
   const recovered = capturePanel.locator('.swing-session').filter({ hasText: 'Swing 43' });
@@ -311,6 +338,11 @@ try {
   assert.equal(recoveredMeta.transfer.retryCount, 1);
   assert.equal(recoveredMeta.applicationStartMs, null);
   assert.equal(recoveredMeta.valid, false);
+  assert.equal(recoveredMeta.accelerationSummary.validFrames, 389);
+  assert.equal(recoveredMeta.accelerationSummary.unavailableFrames, 1);
+  assert.equal(recoveredMeta.accelerationSummary.peakAccelerationG, Math.hypot(-0.1, 0, 1));
+  await capturePanel.getByText(/Swing 42.*400\/400 snapshots/).click();
+  assert.equal(await accelerationSummary.getByText('400.00 g', { exact: true }).count(), 1);
   console.log('PASS: Practice, Swing Library, and Diagnostics isolated; keyboard tab navigation, uninterrupted camera and capture across all three tabs, desktop/mobile layout, exports retained in Diagnostics.');
   console.log('PASS: archive 400/400 and 390/400, truncated-read retry, persist-before-ACK, automatic 5s MediaRecorder, playback, CSV/JSON/binary exports, reload persistence, reconnect mode reset, missing-event recovery.');
 

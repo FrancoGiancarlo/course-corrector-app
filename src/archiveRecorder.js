@@ -1,5 +1,6 @@
 import { elapsed32, validateArchive } from './archiveService.js';
 import { saveSession, listSessions } from './sessionStorage.js';
+import { summarizeSwingAcceleration } from './acceleration.js';
 
 const terminalVideo = status => !['VIDEO_RECORDING', 'VIDEO_FINALIZING'].includes(status);
 
@@ -33,6 +34,7 @@ export class ArchiveRecorder {
       if (this.disposed || this.lifetime !== lifetime) return;
       for (const session of sessions) {
         if (this.records.some(r => r.session.id === session.id)) continue;
+        session.accelerationSummary = summarizeSwingAcceleration(session);
         if (!terminalVideo(session.videoStatus)) {
           session.videoStatus = 'VIDEO_UNAVAILABLE';
           session.video.status = session.videoStatus;
@@ -222,6 +224,7 @@ export class ArchiveRecorder {
     this.state = s.status = 'RETRIEVING_ARCHIVE'; this.client.update({ ready: false }); this.publish();
     try {
       s.measurements = []; s.transfer.retrievedSnapshots = s.receivedSampleCount = 0;
+      s.accelerationSummary = null;
       s.transfer.completeness = 0; s.validation.integrityValid = false;
       s.measurements = await archive.retrieve(meta, (count, page) => {
         s.measurements.push(...page);
@@ -233,6 +236,7 @@ export class ArchiveRecorder {
       check();
       this.state = s.status = 'VALIDATING_DATA'; this.publish();
       s.validation = validateArchive(meta, s.measurements);
+      s.accelerationSummary = summarizeSwingAcceleration(s);
       s.transfer.completeness = s.validation.retrievalCompleteness;
       s.transfer.durationMs = Math.max(0, this.now() - started);
       s.transfer.retryCount = this.client.state.failedReads - failures;

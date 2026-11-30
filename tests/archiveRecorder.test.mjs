@@ -116,6 +116,37 @@ test('reload restores sensor-only sessions and marks interrupted video unavailab
   assert.equal(s.id, saved.id); detach();
 });
 
+test('v4 and v5 full archives persist acceleration summaries before ACK and coexist after reload', async () => {
+  const history = [];
+  for (const flags of [15, 31, 29]) {
+    const h = harness({ flags }); await h.recorder.loaded;
+    const write = h.mock.control.writeValueWithResponse;
+    h.mock.control.writeValueWithResponse = async bytes => {
+      if (bytes[0] === 3) {
+        assert.equal(h.saved.at(-1).accelerationSummary.totalFrames, 400);
+        assert.equal(h.saved.at(-1).accelerationSummary.validFrames, flags === 29 ? 0 : 400);
+      }
+      return write(bytes);
+    };
+    await h.recorder.runRecovery(h.client.archive, await h.client.archive.metadata());
+    const saved = h.saved.at(-1);
+    saved.id = `history-${flags}`;
+    assert.equal(saved.accelerationSummary.peakAccelerationG, flags === 29 ? null : Math.hypot(flags === 31 ? -0.2 : -0.1, 0, flags === 31 ? 2 : 1));
+    assert.equal(h.mock.ack, true);
+    history.push(saved); h.detach();
+  }
+  // Older records did not have derived summaries. Derive them without re-scaling g.
+  delete history[0].accelerationSummary;
+  const h = harness(); h.detach();
+  const next = new ArchiveRecorder({ environment: h.clock.environment, list: async () => structuredClone(history) });
+  const detach = next.attach(h.client); await next.loaded;
+  assert.deepEqual(next.records.map(r => r.session.accelerationSummary.validFrames), [400, 400, 0]);
+  assert.equal(next.records[0].session.accelerationSummary.peakAccelerationG, Math.hypot(-0.1, 0, 1));
+  assert.equal(next.records[1].session.accelerationSummary.peakAccelerationG, Math.hypot(-0.2, 0, 2));
+  assert.equal(next.records[2].session.accelerationSummary.unavailableFrames, 400);
+  detach();
+});
+
 test('slow archive transfer outlives completed video without losing its Blob or acknowledging early', async () => {
   const h = harness(); h.start();
   const meta = await h.client.archive.metadata();

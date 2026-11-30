@@ -1,19 +1,23 @@
 import { decodePacket } from './telemetryDecoder.js';
+import { packetView, protocolFailure } from './protocolDiagnostics.js';
 
 export const elapsed32 = (later, earlier) => (later - earlier) >>> 0;
 export class ArchiveError extends Error {
   constructor(message, status) { super(message); this.status = status; }
 }
 function header(view, type, length) {
-  if (!(view instanceof DataView) || view.byteLength < 4) throw new ArchiveError('Truncated archive header.');
-  if (view.getUint8(1) !== 1) throw new ArchiveError('Unsupported archive protocol version.');
+  const fail = (reason, status) => { throw new ArchiveError(protocolFailure(view,
+    { characteristic: 'Archive Data', types: [type, 0xaf], archive: true, length: length ?? 'at least 4 bytes' }, reason).message, status); };
+  if (!(view instanceof DataView) || view.byteLength < 4) fail('Truncated archive header.');
+  if (view.getUint8(1) !== 1) fail('Unsupported archive protocol version.');
   const status = view.getUint8(2);
-  if (status || view.getUint8(0) === 0xaf) throw new ArchiveError(`Archive ${['error', 'malformed request', 'unavailable session/index', 'busy'][status] ?? 'unknown status'} (${status}).`, status);
-  if (view.getUint8(0) !== type) throw new ArchiveError('Unexpected archive response type.');
-  if (length !== undefined && view.byteLength !== length) throw new ArchiveError(`Archive response length ${view.byteLength}; expected ${length}. Check browser/OS GATT long-read support if truncated.`);
+  if (status || view.getUint8(0) === 0xaf) fail(`Archive ${['error', 'malformed request', 'unavailable session/index', 'busy'][status] ?? 'unknown status'} (${status}).`, status);
+  if (view.getUint8(0) !== type) fail('Unexpected archive response type.');
+  if (length !== undefined && view.byteLength !== length) fail(`Archive response length ${view.byteLength}; expected ${length}. Check browser/OS GATT long-read support if truncated.`);
   return view.getUint8(3);
 }
 export function decodeMetadata(view) {
+  view = packetView(view);
   const flags = header(view, 0xa1, 24);
   const metadata = { sessionId: view.getUint32(4, true), startMs: view.getUint32(8, true), endMs: view.getUint32(12, true),
     captured: view.getUint16(16, true), expected: view.getUint16(18, true), state: view.getUint8(20),
@@ -22,16 +26,21 @@ export function decodeMetadata(view) {
   return metadata;
 }
 export function decodeFrame(view) {
-  if (view.byteLength !== 60) throw new ArchiveError('Expected a 60-byte archive frame.');
-  const parts = [0, 20, 40].map(offset => decodePacket(new DataView(view.buffer, view.byteOffset + offset, 20)));
+  view = packetView(view);
+  if (!view || view.byteLength !== 60) throw protocolFailure(view,
+    { characteristic: 'Archive Data (telemetry frame payload)', types: [0x11, 0x12, 0x13], length: '60 bytes' }, 'Expected a 60-byte archive frame.');
+  const parts = [0, 20, 40].map((offset, i) => decodePacket(new DataView(view.buffer, view.byteOffset + offset, 20), 'Archive Data (telemetry frame payload)', i + 1));
   const [adc, imu, rate] = parts;
-  if (parts.some((part, i) => part.type !== i + 1 || part.seq !== adc.seq || part.flags !== adc.flags)) throw new ArchiveError('Archive snapshot packet order, sequence or flags disagree.');
+  const mismatch = parts.findIndex(part => part.seq !== adc.seq || part.flags !== adc.flags);
+  if (mismatch !== -1) throw protocolFailure(new DataView(view.buffer, view.byteOffset + mismatch * 20, 20),
+    { characteristic: 'Archive Data (telemetry frame payload)', types: [0x11 + mismatch], length: '20 bytes' }, 'Archive snapshot packet order, sequence or flags disagree.');
   return { seq: adc.seq, flags: adc.flags, uptimeMs: imu.uptimeMs, adc: adc.adc, accel: imu.accel, gyro: imu.gyro, benchmark: rate.benchmark,
     // Retain original codes even when validity flags make decoded values unavailable.
     rawAdc: Array.from({ length: 8 }, (_, i) => view.getInt16(4 + i * 2, true)),
     raw: new Uint8Array(view.buffer, view.byteOffset, 60).slice() };
 }
 export function decodePage(view, { sessionId, first, total }) {
+  view = packetView(view);
   header(view, 0xa2);
   if (view.byteLength < 16) throw new ArchiveError('Truncated archive page header.');
   if (view.getUint32(4, true) !== sessionId) throw new ArchiveError('Archive session ID mismatch.');

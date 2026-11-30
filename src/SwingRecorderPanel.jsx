@@ -1,5 +1,6 @@
 import { downloadSession } from './swingExport.js';
 import { SwingVideo } from './SwingVideo.jsx';
+import { SwingAccelerationSummary } from './AccelerationDiagnostics.jsx';
 
 const stateLabels = {
   DISCONNECTED: 'Connect the ESP32 to begin', READY: 'Ready for the next swing',
@@ -65,8 +66,9 @@ export function SwingRecorderPanel({ recorder, cameraActive, diagnostics = false
           </div>
         </>}
         </>}
+        {diagnostics && (session.accelerationSummary || finished) && <SwingAccelerationSummary session={session} />}
         {session.errors.length > 0 && (diagnostics
-          ? <ul className="club-warning">{session.errors.map((error, i) => <li key={i}>{error}</li>)}</ul>
+          ? <ul className="club-warning protocol-error">{session.errors.map((error, i) => <li key={i}>{error}</li>)}</ul>
           : <p className="club-warning">This swing needs review. Open Diagnostics for capture details.</p>)}
         {session.storageError && <p className="club-warning" role="alert">{session.storageError}</p>}
         {session.storageError && session.transfer && <button className="secondary-button" onClick={() => recorder.retrySave(session.id)}>Retry saving session / video</button>}

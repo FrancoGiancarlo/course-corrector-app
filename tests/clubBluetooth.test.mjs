@@ -102,7 +102,7 @@ test('bad packets do not replace valid samples, later valid packets clear protoc
   assert.equal(h.client.state.sample, sample);
   assert.equal(h.client.state.stats.invalid, 1);
   assert.match(h.client.state.protocolError, /20-byte/);
-  h.snapshot(43);
+  h.snapshot(43, 31);
   assert.equal(h.client.state.stats.good, 2);
   assert.equal(h.client.state.protocolError, '');
   h.client.dispose();
@@ -222,7 +222,7 @@ test('decodes signed ADC, IMU scaling, unsigned benchmark values and buffer offs
 });
 
 test('honors each sensor validity bit independently', () => {
-  for (let flags = 0; flags < 16; flags++) {
+  for (let flags = 0; flags < 32; flags++) {
     assert.equal(decodePacket(packet(1, 0, flags)).adc !== null, Boolean(flags & 1));
     assert.equal(decodePacket(packet(2, 0, flags)).accel !== null, Boolean(flags & 2));
     assert.equal(decodePacket(packet(2, 0, flags)).gyro !== null, Boolean(flags & 4));
@@ -231,7 +231,7 @@ test('honors each sensor validity bit independently', () => {
 });
 
 test('rejects malformed lengths, old protocol, unknown versions/types and reserved flags', () => {
-  for (const value of [null, new Uint8Array(20), new DataView(new ArrayBuffer(19)), new DataView(new ArrayBuffer(21))]) {
+  for (const value of [null, new Uint8Array(19), new DataView(new ArrayBuffer(19)), new DataView(new ArrayBuffer(21))]) {
     assert.throws(() => decodePacket(value), /20-byte/);
   }
   for (const header of [0x01, 0x10, 0x14, 0x21, 0xff]) {
@@ -239,7 +239,7 @@ test('rejects malformed lengths, old protocol, unknown versions/types and reserv
     value.setUint8(0, header);
     assert.throws(() => decodePacket(value), /header/);
   }
-  assert.throws(() => decodePacket(packet(1, 0, 16)), /header/);
+  assert.throws(() => decodePacket(packet(1, 0, 32)), /header/);
 });
 
 test('assembles reordered parts exactly once, rejects inconsistent flags and ignores duplicates', () => {
@@ -344,7 +344,7 @@ test('decodes firmware START/END offsets, unsigned fields and reserved header', 
     view.setUint8(offset, value);
     assert.throws(() => decodeSwingEvent(view), /Invalid swing/);
   }
-  for (const value of [null, new Uint8Array(20), new DataView(new ArrayBuffer(19))]) assert.throws(() => decodeSwingEvent(value), /20-byte/);
+  for (const value of [null, new Uint8Array(19), new DataView(new ArrayBuffer(19))]) assert.throws(() => decodeSwingEvent(value), /20-byte/);
   const zero = new DataView(Uint8Array.from(startEventBytes).buffer);
   zero.setUint32(12, 0, true);
   assert.throws(() => decodeSwingEvent(zero), /positive/);

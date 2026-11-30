@@ -17,7 +17,7 @@ export function page({ sessionId = 7, first = 0, total = 400, count = Math.min(4
   }
   return v;
 }
-export function firmware({ captured = 400, startMs = 1000, state = 2 } = {}) {
+export function firmware({ captured = 400, startMs = 1000, state = 2, flags = 15 } = {}) {
   let command, active = false;
   const mock = { log: [], mode: 1, ack: false, state, failedReads: 0, connected: true };
   mock.control = { properties: { write: true }, async writeValueWithResponse(bytes) {
@@ -32,7 +32,7 @@ export function firmware({ captured = 400, startMs = 1000, state = 2 } = {}) {
     if (mock.failReads > 0) { mock.failReads--; throw new Error('Read failed'); }
     const v = new DataView(command.buffer);
     if (command[0] === 1) return metadata({ captured, startMs, state: mock.state, flags: mock.mode | (mock.ack ? 2 : 0) });
-    if (command[0] === 2) return page({ first: v.getUint16(5, true), sessionId: v.getUint32(1, true), total: captured, startMs });
+    if (command[0] === 2) return page({ first: v.getUint16(5, true), sessionId: v.getUint32(1, true), total: captured, startMs, flags });
     const result = new DataView(new ArrayBuffer(command[0] === 3 ? 8 : 4));
     result.setUint8(0, command[0] === 3 ? 0xa3 : 0xa4); result.setUint8(1, 1); result.setUint8(3, mock.mode);
     if (command[0] === 3) result.setUint32(4, v.getUint32(1, true), true);

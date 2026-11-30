@@ -24,6 +24,19 @@ npm install
 npm run dev
 ```
 
+Vite serves the app at `https://localhost:5173/` and prints HTTPS network URLs
+for access from devices on the same network. If port 5173 is busy, use the port
+printed in the terminal. React and Tailwind remain enabled.
+
+The `@vitejs/plugin-basic-ssl` plugin generates a self-signed development
+certificate. Your browser will show a certificate warning; proceed only for
+your own local development server. See the
+[plugin documentation](https://github.com/vitejs/vite-plugin-basic-ssl).
+
+Browser storage is separate for HTTP and HTTPS origins, so recordings saved
+under the old HTTP URL will not appear in the HTTPS library. They remain stored
+under the original origin.
+
 ## Build
 
 ```bash
@@ -68,6 +81,16 @@ Camera preview, MediaPipe and the existing simulated metrics/heatmap remain.
 See [Bluetooth integration and hardware validation](docs/bluetooth.md) for the
 verified protocol, implementation file list and limitations. Important recordings
 should be exported; clearing browser data removes IndexedDB records.
+
+## Accelerometer compatibility
+
+The GUI supports legacy 100 counts/g and v5 50 counts/g telemetry using each
+packet's `0x10` scale flag. v5's ±400 g configuration remains BLE protocol v1.
+Diagnostics includes live acceleration, magnitude in g/m/s², validity, encoding
+and MCU timestamp, plus each swing's peak and valid/unavailable sample counts.
+Peaks include gravity and are acceleration, not swing speed. CSV/JSON exports
+retain these measurements; legacy and v5 sessions can coexist in saved history.
+See [BLE decoding and integrity](docs/bluetooth.md#decoding-and-integrity).
 
 ## Video recording benchmark
 

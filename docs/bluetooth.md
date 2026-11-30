@@ -119,12 +119,58 @@ or deletion UI; export important data and monitor browser storage capacity.
 
 ## Decoding and integrity
 
-Telemetry remains three 20-byte packets: ADC 11, IMU 12, ADC performance 13.
+Telemetry remains three 20-byte packets: ADC `0x11`, IMU `0x12`, ADC performance `0x13`.
 Each has flags at byte 1 and uint16 sequence at byte 2. ADC has eight signed
-int16 values at 4; IMU has u32 timestamp at 4, accelerometer int16/100 at 8/10/12,
+int16 values at 4; IMU has u32 timestamp at 4, accelerometer signed int16 at 8/10/12,
 gyroscope int16/10 at 14/16/18. Rate packet u32 values at 4/8/12/16 are SPS/channel,
 valid ADC frames, invalid ADC frames, and measurement age. Strain order is
 Strain7, Strain8, Strain5, Strain6, Strain3, Strain4, Strain1, Strain2.
+
+Firmware `CourseCorrector_RTOS_Accel400_v5` still uses BLE protocol **v1**.
+The previous GUI rejected `flags & 0xf0`, incorrectly treating the new `0x10`
+acceleration-scale flag as an invalid header. Validation now allows documented
+bits 0–4 and still rejects reserved bits 5–7, unknown packet types, wrong versions
+and wrong lengths. Version is `(header >> 4) & 0x0f`; type is `header & 0x0f`.
+The telemetry characteristic accepts types 1/2/3; the events characteristic has
+its own START/END decoder and reserved-byte checks. Archive response headers
+remain `[type, 1, status, flags]`, with telemetry decoded only inside the A2 payload
+after its 16-byte page header. All three frame packets must agree on sequence and flags.
+
+Acceleration decoding uses **50 counts/g when `flags & 0x10` is set**, otherwise
+legacy **100 counts/g**. Validity depends independently on `flags & 0x02`.
+The same decoder handles live packets and 60-byte archive frames, accepting
+DataView/Uint8Array slices without losing their buffer offset. Raw archive bytes
+are preserved. The sensor's 0.195 g/hardware-count conversion is already applied
+by firmware; do not apply it again to BLE values. v5 configures H3LIS331DL
+`CTRL_REG4=0xB0`, ±400 g per axis and a 400 Hz hardware output rate. Snapshot
+acquisition stays at 200 Hz. The GUI labels that range as the v5 configuration;
+BLE does not report register readback or a separate sensor-connection bit.
+
+Diagnostics shows live XYZ, magnitude in g and m/s² (`Math.hypot(x,y,z) * 9.80665`),
+sensor validity/staleness, BLE scale and MCU snapshot timestamp. Unavailable or
+nonfinite acceleration displays `N/A`, while a valid zero remains zero. Old/stale
+values are not presented as current measurements.
+
+Each swing has an `accelerationSummary` derived only from its valid recorded
+measurements, including peak g/m/s², XYZ at the peak, sequence, MCU timestamp,
+session ID, valid/unavailable counts and excluded out-of-session/window counts.
+Archive summaries are saved with validated measurements **before ACK**; legacy
+streaming summarizes its existing bounded recording window. History derives
+missing summaries from already decoded g values without rescaling them. Empty
+or entirely unavailable sessions have null peaks. Missing acquisition slots are
+reported separately by existing archive completeness metrics.
+
+Magnitude **includes gravity** and is not swing speed or gravity-compensated
+linear acceleration. Firmware can hold a fresh reading for up to 15 ms; BLE has
+no fresh-versus-held bit. Thus GUI valid-snapshot counts need not match firmware's
+fresh-only sample counts, and quantization can slightly change the peak compared
+with serial diagnostics. No waveform interpolation or synthetic samples are used.
+
+CSV retains its original columns and appends `accel_valid`, `accel_counts_per_g`,
+`accel_magnitude_g`, and `accel_magnitude_mps2`; unavailable values stay blank.
+JSON metadata includes the summary and units. Original binary export is unchanged.
+Header errors report characteristic, expected/received version and types, flags,
+payload length and the first four bytes in hex, without device identifiers.
 
 Invalid decoded sensors are null, never valid zeros. Original bytes and raw ADC
 codes remain preserved, including invalid samples. CSV includes validity flags;

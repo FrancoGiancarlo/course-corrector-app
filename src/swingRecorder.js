@@ -1,10 +1,11 @@
 import { SWING_VIDEO_DURATION_MS } from './swingVideoCapture.js';
+import { summarizeSwingAcceleration } from './acceleration.js';
 
 export const elapsed32 = (later, earlier) => (later - earlier) >>> 0;
 const END_DRAIN_MS = 250;
 const END_TIMEOUT_GRACE_MS = 30000;
 
-// No signal processing here: this service preserves timestamped diagnostic data.
+// Preserve timestamped diagnostics and summarize valid recorded acceleration.
 export class SwingRecorder {
   constructor({ captureVideo, persistVideo, environment = globalThis }) {
     this.environment = environment;
@@ -184,6 +185,7 @@ export class SwingRecorder {
     this.environment.clearTimeout(record.drainTimer);
     const session = record.session;
     session.sensorStatus = record.endEvent ? 'finished' : 'incomplete';
+    session.accelerationSummary = summarizeSwingAcceleration(session);
     session.missingSampleCount = Math.max(0, session.expectedSampleCount - session.receivedSampleCount);
     session.transportMissingSamples = session.firmwareQueuedSamples === null ? null : Math.max(0, session.firmwareQueuedSamples - session.receivedSampleCount);
     if (session.missingSampleCount) session.errors.push(`${session.missingSampleCount} expected telemetry snapshots were not received.`);
