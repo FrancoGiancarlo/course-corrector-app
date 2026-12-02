@@ -25,6 +25,42 @@ export function decodeMetadata(view) {
   if (flags & ~3 || metadata.state > 3 || !metadata.expected || metadata.captured > metadata.expected) throw new ArchiveError('Invalid archive metadata.');
   return metadata;
 }
+export const positiveVolts = counts => counts * 5 / 32768;
+const peaks = (view, offset) => Array.from({ length: 8 }, (_, i) => view.getUint16(offset + i * 2, true));
+export function decodeImpactMetadata(value) {
+  const view = packetView(value), flags = header(view, 0xa5, 64);
+  const metadata = {
+    configValid: Boolean(flags & 1), bootId: view.getUint32(4, true),
+    oldestId: view.getUint32(8, true), newestId: view.getUint32(12, true), overwritten: view.getUint32(16, true),
+    count: view.getUint16(20, true), capacity: view.getUint16(22, true),
+    triggerCounts: view.getUint16(24, true), releaseCounts: view.getUint16(26, true),
+    quietUs: view.getUint32(28, true), refractoryUs: view.getUint32(32, true),
+    validFrames: view.getUint32(36, true), invalidFrames: view.getUint32(40, true),
+    enabledMask: view.getUint8(44), confirmSamples: view.getUint8(45), state: view.getUint8(46),
+    peakCounts: peaks(view, 48),
+  };
+  if (flags & ~1 || view.getUint8(47) || !metadata.capacity || metadata.count > metadata.capacity || metadata.state > 3 ||
+      (metadata.count ? !metadata.oldestId || !metadata.newestId : metadata.oldestId || metadata.newestId)) throw new ArchiveError('Invalid impact metadata.');
+  // IDs wrap from UINT32_MAX to 1; zero is never an event ID.
+  if (metadata.count && ((metadata.oldestId - 1 + metadata.count - 1) % 0xffffffff) + 1 !== metadata.newestId) throw new ArchiveError('Invalid impact retained ID range.');
+  return metadata;
+}
+export function decodeImpactEvent(value, expectedId) {
+  const view = packetView(value), flags = header(view, 0xa6, 64);
+  const onset = view.getBigUint64(8, true), peak = view.getBigUint64(16, true), end = view.getBigUint64(24, true);
+  const event = {
+    eventId: view.getUint32(4, true), flags,
+    // Decimal strings preserve all u64 bits through JSON and IndexedDB.
+    onsetUs: onset.toString(), peakUs: peak.toString(), endUs: end.toString(),
+    samples: view.getUint32(32, true), maxGapUs: view.getUint32(36, true), peakCounts: peaks(view, 40),
+    channelMask: view.getUint8(56), strongestChannel: view.getUint8(57), enabledMask: view.getUint8(58),
+    triggerCounts: view.getUint16(60, true), releaseCounts: view.getUint16(62, true),
+  };
+  if (!event.eventId || (expectedId !== undefined && event.eventId !== expectedId)) throw new ArchiveError('Impact event ID mismatch.');
+  if (flags & ~15 || view.getUint8(59) || peak < onset || end < peak || !event.samples ||
+      event.strongestChannel < 1 || event.strongestChannel > 8 || !event.channelMask || (event.channelMask & ~event.enabledMask)) throw new ArchiveError('Invalid impact event.');
+  return event;
+}
 export function decodeFrame(view) {
   view = packetView(view);
   if (!view || view.byteLength !== 60) throw protocolFailure(view,
@@ -83,6 +119,12 @@ export class ArchiveService {
     return job;
   }
   metadata() { return this.request(new Uint8Array([1]), decodeMetadata); }
+  impactMetadata() { return this.request(new Uint8Array([5]), decodeImpactMetadata); }
+  impactEvent(eventId) {
+    const bytes = new Uint8Array(5);
+    bytes[0] = 6; new DataView(bytes.buffer).setUint32(1, eventId, true);
+    return this.request(bytes, view => decodeImpactEvent(view, eventId));
+  }
   setMode(mode) {
     return this.request(new Uint8Array([4, mode]), view => {
       const flags = header(view, 0xa4, 4);

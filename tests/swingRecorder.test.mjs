@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { SwingRecorder } from '../src/swingRecorder.js';
 import { sessionCsv, sessionMetadata } from '../src/swingExport.js';
 import { FakeClock } from './fakeClock.mjs';
+import { decodeImpactMetadata, decodeImpactEvent } from '../src/archiveService.js';
+import { impactMetadata, impactEvent } from './impactFixtures.mjs';
 
 function harness({ cameraError = false, storageError = false } = {}) {
   const clock = new FakeClock();
@@ -67,6 +69,19 @@ test('400 snapshots are retained at 200 Hz; END at 2s does not stop video before
   await h.clock.advance(1000);
   assert.equal(h.engine.state, 'READY');
   h.detach();
+});
+
+test('late legacy impacts update clip metadata without adding a second video or restarting capture', async () => {
+  const h = harness(), updates = [];
+  h.engine.persistImpacts = async session => updates.push(structuredClone(session));
+  h.start(); h.end(); await h.clock.advance(5000);
+  const snapshot = { connectionId: 1, status: 'supported', metadata: decodeImpactMetadata(impactMetadata()),
+    events: [{ ...decodeImpactEvent(impactEvent()), bootId: 123, key: '123:1' }], error: '' };
+  h.engine.onImpacts(snapshot); await h.engine.records[0].impactWrite;
+  assert.equal(updates.length, 1); assert.equal(updates[0].impacts[0].peakMs, 100.378);
+  assert.equal(h.saved.length, 1); assert.equal(h.captures.length, 1);
+  h.engine.onImpacts(snapshot); await h.engine.records[0].impactWrite;
+  assert.equal(updates.length, 1); h.detach();
 });
 
 test('missing samples, sequence rollover, duplicate snapshots and firmware drops stay distinct', async () => {

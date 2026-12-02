@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { SwingRecorder } from './swingRecorder.js';
 import { captureSwingVideo } from './swingVideoCapture.js';
-import { saveVideo } from './swingVideoStore.js';
+import { saveVideo, updateVideoImpacts } from './swingVideoStore.js';
 import { ArchiveRecorder } from './archiveRecorder.js';
 
 export function useSwingRecorder(client, videoRef, refreshVideos, poseSource) {
@@ -21,6 +21,12 @@ export function useSwingRecorder(client, videoRef, refreshVideos, poseSource) {
       try { await write; await refreshVideos(); }
       finally { pendingWrites.current.delete(write); }
     },
+    persistImpacts: async session => {
+      const write = updateVideoImpacts(session);
+      pendingWrites.current.add(write);
+      try { await write; await refreshVideos(); }
+      finally { pendingWrites.current.delete(write); }
+    },
   }), [client, recorder, videoRef, refreshVideos, poseSource]);
   const needsDownload = state.sessions.some(session => !session.persisted && !session.videoStorageId || ['VIDEO_RECORDING', 'VIDEO_FINALIZING'].includes(session.videoStatus) || session.storageError);
   useEffect(() => {
@@ -29,11 +35,11 @@ export function useSwingRecorder(client, videoRef, refreshVideos, poseSource) {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [needsDownload]);
-  return { ...state, retry: archiveRecorder.retry, retrySave: archiveRecorder.retrySave,
+  return { ...state, impacts: connection.impacts, retry: archiveRecorder.retry, retrySave: archiveRecorder.retrySave,
     prepareForReset: async () => {
       recorder.dispose();
       archiveRecorder.dispose();
-      await Promise.allSettled([...pendingWrites.current, ...archiveRecorder.records.map(record => record.writes)]);
+      await Promise.allSettled([...pendingWrites.current, ...archiveRecorder.records.map(record => record.writes), ...recorder.records.map(record => record.impactWrite)]);
     },
     stopVideos: () => { recorder.stopVideos(); archiveRecorder.stopVideos(); } };
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { downloadSession } from './swingExport.js';
 import { drawPose, poseFrameAt } from './poseTimeline.js';
+import { ImpactTimeline } from './ImpactTimeline.jsx';
 
 export function SwingVideo({ clip, onDelete, deleting = false, saved = false, showExports = true }) {
   const playerRef = useRef(null);
@@ -108,6 +109,7 @@ export function SwingVideo({ clip, onDelete, deleting = false, saved = false, sh
         </div>
       </div>
       {fullscreenError && <p className="club-warning" role="alert">{fullscreenError}</p>}
+      {clip.swingSession && <ImpactTimeline session={clip.swingSession} onSeek={seconds => { playerRef.current.currentTime = seconds; }} />}
       <div className="saved-video-actions">
         <a ref={downloadRef} className="primary-button" download={filename}>Download video</a>
         {hasPoseData && <button className="secondary-button" onClick={downloadPose}>Download pose data</button>}

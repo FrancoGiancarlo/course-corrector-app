@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import assert from 'node:assert/strict';
 import { snapshot, swingEvent } from './bleFixtures.mjs';
+import { impactMetadata, impactEvent } from './impactFixtures.mjs';
 import { chromium } from '../.camera-check.local/node_modules/playwright/index.mjs';
 
 const root = resolve('dist');
@@ -78,6 +79,8 @@ try {
     } };
     const data = { properties: { read: true }, readValue: async () => {
       const request = new DataView(command.buffer);
+      if (command[0] === 5) return new DataView(Uint8Array.from(mock.impactMetadata ?? [0xaf, 1, 1, 0]).buffer);
+      if (command[0] === 6) return new DataView(Uint8Array.from(mock.impactEvents?.[request.getUint32(1, true)] ?? [0xaf, 1, 2, 0]).buffer);
       if (command[0] === 2) {
         const first = request.getUint16(5, true), count = Math.min(4, mock.frames.length - first);
         const view = new DataView(new ArrayBuffer(16 + count * 60));
@@ -227,6 +230,9 @@ try {
   assert.equal(await panel.getByText('Live telemetry', { exact: false }).count(), 0);
 
   // Real MediaRecorder and browser storage, fake camera, inference and GATT.
+  await page.evaluate(({ meta, event }) => {
+    window.bleMock.impactMetadata = meta; window.bleMock.impactEvents = { 1: event };
+  }, { meta: [...new Uint8Array(impactMetadata({ count: 1 }).buffer)], event: [...new Uint8Array(impactEvent().buffer)] });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await practiceTab.click();
   await page.getByRole('button', { name: 'Start Camera', exact: true }).click();
@@ -264,6 +270,17 @@ try {
   await libraryCapture.getByText('10.0%', { exact: true }).waitFor();
   assert.equal(await libraryCapture.getByText('14.0°', { exact: true }).count(), 1);
   await player.evaluate(video => video.pause());
+  const impacts = libraryCapture.getByRole('region', { name: 'Firmware impacts on swing timeline' });
+  await impacts.getByText(/Impact 1 · peak at 100.378 ms/).click();
+  assert.equal(await impacts.locator('.impact-track').count(), 1);
+  assert.equal(await impacts.locator('.impact-onset').count(), 1);
+  assert.equal(await impacts.locator('.impact-peak').count(), 1);
+  assert.equal(await impacts.locator('.impact-interval').count(), 1);
+  assert.equal(await impacts.locator('tbody tr').count(), 8);
+  assert.match(await impacts.innerText(), /Incomplete data.*Duration limit.*Clipped positive peak.*Diagnostic interruption/);
+  assert.match(await impacts.innerText(), /0.06271 V/);
+  await impacts.getByRole('button', { name: 'View peak in video' }).click();
+  assert.ok(await player.evaluate(video => video.currentTime >= 0 && video.currentTime < 0.2));
   await page.screenshot({ path: '.camera-check.local/library-desktop.png', fullPage: true });
   await page.setViewportSize({ width: 375, height: 812 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -294,6 +311,9 @@ try {
   assert.equal(metadata.accelerationSummary.peakSequence, 123);
   assert.equal(metadata.accelerationSummary.peakTimestampMs, 1615);
   assert.equal(metadata.accelerationSummary.validFrames, 400);
+  assert.equal(metadata.impacts.length, 1); assert.equal(metadata.impacts[0].key, '123:1');
+  assert.equal(metadata.impacts[0].onsetUs, '1100123'); assert.equal(metadata.impacts[0].onsetMs, 100.123);
+  assert.equal(metadata.impactMetadata.triggerCounts, 411);
   const accelerationSummary = capturePanel.getByRole('region', { name: 'Swing 42 acceleration summary' });
   assert.equal(await accelerationSummary.getByText('400.00 g', { exact: true }).count(), 1);
   assert.equal(await accelerationSummary.getByText('3922.66 m/s²', { exact: true }).count(), 1);
@@ -311,6 +331,7 @@ try {
   await libraryTab.click();
   const library = page.getByRole('region', { name: 'Automatic swing recording' });
   await library.locator('summary').filter({ hasText: 'Swing 42' }).waitFor();
+  assert.equal(await library.locator('.impact-track').count(), 1);
   assert.equal(await library.getByText(/snapshots/).count(), 0);
   await library.getByLabel('Recorded swing video').evaluate(video => video.play());
   await library.getByText('10.0%', { exact: true }).waitFor();

@@ -4,6 +4,8 @@ import { ArchiveRecorder } from '../src/archiveRecorder.js';
 import { ArchiveService } from '../src/archiveService.js';
 import { firmware } from './archiveFixtures.mjs';
 import { FakeClock } from './fakeClock.mjs';
+import { decodeImpactMetadata, decodeImpactEvent } from '../src/archiveService.js';
+import { impactMetadata, impactEvent } from './impactFixtures.mjs';
 
 function harness(options = {}) {
   const clock = new FakeClock(), mock = firmware(options), saved = [], captures = [];
@@ -45,6 +47,28 @@ test('persist committed raw/decoded archive before ACK, with independent video a
   h.captures[0].stop(); await h.clock.flush(); await h.recorder.records[0].writes;
   assert.equal(s.status, 'COMPLETE'); assert.equal(h.saved.at(-1).video.blob.size, 5);
   h.detach();
+});
+
+test('late impacts enrich and persist acknowledged swings without recapturing video or changing measurements', async () => {
+  const h = harness(); await h.recorder.loaded; h.start();
+  await h.recorder.runRecovery(h.client.archive, await h.client.archive.metadata());
+  const record = h.recorder.records[0], original = record.session.measurements;
+  const event = { ...decodeImpactEvent(impactEvent()), bootId: 123, key: '123:1' };
+  const snapshot = { status: 'supported', connectionId: 1, metadata: decodeImpactMetadata(impactMetadata()), events: [event], error: '' };
+  h.recorder.onImpacts(snapshot); await record.writes;
+  assert.equal(record.session.impacts.length, 1); assert.equal(record.session.impacts[0].onsetMs, 100.123);
+  assert.equal(record.session.measurements, original); assert.equal(h.captures.length, 1);
+  assert.equal(h.saved.at(-1).impacts[0].key, '123:1');
+  const savedCount = h.saved.length; h.recorder.onImpacts(snapshot); await record.writes;
+  assert.equal(h.saved.length, savedCount);
+  const saved = h.saved.at(-1); h.detach();
+  const next = new ArchiveRecorder({ environment: h.clock.environment, list: async () => [saved], persist: async s => h.saved.push(structuredClone(s)) });
+  const detach = next.attach(h.client); await next.loaded;
+  next.onImpacts({ ...snapshot, connectionId: 2, events: [event, { ...event, key: '123:2', eventId: 2 }] });
+  await next.records[0].writes;
+  assert.equal(h.saved.at(-1).impacts.length, 2); assert.equal(h.saved.at(-1).impactBootId, 123);
+  next.onImpacts({ ...snapshot, metadata: { ...snapshot.metadata, bootId: 456 } });
+  assert.equal(next.records[0].session.impactBootId, 123); detach();
 });
 test('failed persistence never ACKs, retry preserves all 390 frames with 97.5% acquisition', async () => {
   const h = harness({ captured: 390, failSave: true });

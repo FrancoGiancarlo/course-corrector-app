@@ -20,6 +20,7 @@ function harness() {
   let command, mode = 0;
   const control = { properties: { write: true }, writeValueWithResponse: async bytes => { command = bytes; if (bytes[0] === 4) mode = bytes[1]; } };
   const data = { properties: { read: true }, readValue: async () => {
+    if (command[0] >= 5) return new DataView(Uint8Array.from([0xaf, 1, 1, 0]).buffer);
     const view = new DataView(new ArrayBuffer(command[0] === 1 ? 24 : 4));
     view.setUint8(0, command[0] === 1 ? 0xa1 : 0xa4); view.setUint8(1, 1); view.setUint8(3, mode);
     if (command[0] === 1) view.setUint16(18, 400, true);
@@ -121,6 +122,32 @@ test('radio loss clears live readings and preserves manual reconnect', async () 
   h.snapshot();
   assert.equal(h.client.state.stats.good, 1);
   h.client.dispose();
+});
+
+test('unsupported impacts do not block initialization, legacy mode, telemetry or reconnect', async () => {
+  const h = harness();
+  try {
+    await h.client.connect(); await h.client.refreshImpacts();
+    assert.equal(h.client.state.ready, true); assert.equal(h.client.impactSnapshot.status, 'unsupported');
+    await h.client.useLegacyMode(); h.snapshot();
+    assert.equal(h.client.state.operatingMode, 'legacy'); assert.equal(h.client.state.stats.good, 1);
+    h.client.disconnect(); assert.equal(h.client.impactSnapshot, null);
+    await h.client.connect(true); await h.client.refreshImpacts();
+    assert.equal(h.client.impactSnapshot.connectionId, 2); assert.equal(h.client.state.ready, true);
+  } finally { h.client.dispose(); }
+});
+
+test('impact completion from a disconnected generation cannot publish into a reconnect', async () => {
+  const h = harness();
+  try {
+    await h.client.connect(); await h.client.refreshImpacts();
+    const pending = deferred(); h.client.impacts = { refresh: () => pending.promise };
+    const oldRead = h.client.refreshImpacts(); h.client.disconnect();
+    await h.client.connect(true); await h.client.refreshImpacts();
+    const current = h.client.impactSnapshot;
+    pending.resolve({ status: 'supported', events: [{ key: 'stale' }] }); await oldRead;
+    assert.equal(h.client.impactSnapshot, current);
+  } finally { h.client.dispose(); }
 });
 
 test('chooser cancellation and missing firmware have distinct actionable messages', async () => {
@@ -409,10 +436,10 @@ test('connect recovers previous archive before enabling mode and restores mode o
     order.push('recover/save/ack'); pending = false;
   };
   await h.client.connect();
-  assert.deepEqual(order, [1, 'recover/save/ack', 4]);
+  assert.deepEqual(order.filter(command => command !== 5), [1, 'recover/save/ack', 4]);
   assert.equal(h.client.state.operatingMode, 'archive'); assert.equal(h.client.state.ready, true);
   h.client.disconnect(); await h.client.connect(true);
-  assert.deepEqual(order.slice(-2), [1, 4]); h.client.dispose();
+  assert.deepEqual(order.filter(command => command !== 5).slice(-2), [1, 4]); h.client.dispose();
 });
 test('failed recovery blocks readiness and mode switch; explicit legacy refuses outstanding data', async () => {
   const h = harness();

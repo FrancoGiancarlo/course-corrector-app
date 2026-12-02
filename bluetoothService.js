@@ -6,6 +6,7 @@ export const SWING_EVENT_UUID = 'a9081002-17c4-4e70-8c24-174219c76510';
 import { createAssembler, decodeSwingEvent } from './src/telemetryDecoder.js';
 export { STRAIN_LABELS, decodePacket, createAssembler, decodeSwingEvent } from './src/telemetryDecoder.js';
 import { ArchiveService } from './src/archiveService.js';
+import { ImpactArchive } from './src/impactDetection.js';
 export const ARCHIVE_CONTROL_UUID = 'a9081003-17c4-4e70-8c24-174219c76510';
 export const ARCHIVE_DATA_UUID = 'a9081004-17c4-4e70-8c24-174219c76510';
 
@@ -45,6 +46,7 @@ export class ClubBluetooth {
     this.telemetryListeners = new Set();
     this.eventListeners = new Set();
     this.connectionListeners = new Set();
+    this.impactListeners = new Set();
     this.connectionId = 0;
     this.attempt = null;
     this.rememberedDevice = null;
@@ -63,6 +65,16 @@ export class ClubBluetooth {
   subscribeTelemetry = listener => { this.telemetryListeners.add(listener); return () => this.telemetryListeners.delete(listener); };
   subscribeSwingEvents = listener => { this.eventListeners.add(listener); return () => this.eventListeners.delete(listener); };
   subscribeConnection = listener => { this.connectionListeners.add(listener); return () => this.connectionListeners.delete(listener); };
+  subscribeImpacts = listener => { this.impactListeners.add(listener); return () => this.impactListeners.delete(listener); };
+  refreshImpacts = async () => {
+    const attempt = this.attempt, impacts = this.impacts;
+    if (!attempt || !impacts || this.state.status !== 'connected') return;
+    const snapshot = await impacts.refresh();
+    if (this.attempt !== attempt) return;
+    this.impactSnapshot = { ...snapshot, connectionId: attempt.id };
+    this.update({ impacts: this.impactSnapshot }, true);
+    this.emit(this.impactListeners, this.impactSnapshot);
+  };
   emit(listeners, value) {
     for (const listener of listeners) {
       try { listener(value); }
@@ -90,6 +102,7 @@ export class ClubBluetooth {
   release(attempt) {
     if (!attempt) return;
     clearInterval(attempt.rateTimer);
+    clearInterval(attempt.impactTimer);
     attempt.telemetry?.removeEventListener('characteristicvaluechanged', attempt.onValue);
     attempt.events?.removeEventListener('characteristicvaluechanged', attempt.onEvent);
     attempt.device?.removeEventListener('gattserverdisconnected', attempt.onDisconnect);
@@ -101,9 +114,11 @@ export class ClubBluetooth {
     const attempt = this.attempt;
     this.attempt = null;
     this.archive = null;
+    this.impacts = null;
+    this.impactSnapshot = null;
     this.initializing = false;
     this.release(attempt);
-    this.update({ status: 'disconnected', ready: false, operatingMode: 'unknown', sample: null, lastReceivedAt: null, receivedHz: 0, error: '', protocolError: '', notice });
+    this.update({ status: 'disconnected', impacts: null, ready: false, operatingMode: 'unknown', sample: null, lastReceivedAt: null, receivedHz: 0, error: '', protocolError: '', notice });
   };
 
   dispose = () => {
@@ -219,7 +234,12 @@ export class ClubBluetooth {
       attempt.rateTimer = setInterval(() => this.update({ receivedHz: rate.value(this.now()) }, true), 100);
       this.archive = new ArchiveService(attempt.control, attempt.data, { current,
         onFailure: () => this.update({ failedReads: this.state.failedReads + 1 }, true) });
+      this.impacts = new ImpactArchive(this.archive);
       await this.initializeArchive();
+      if (!current()) return;
+      // Optional summaries cannot prevent archive initialization or camera capture.
+      void this.refreshImpacts();
+      attempt.impactTimer = setInterval(() => { void this.refreshImpacts(); }, 1000);
     } catch (error) {
       if (!current()) return;
       this.attempt = null;

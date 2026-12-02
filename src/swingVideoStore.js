@@ -72,6 +72,19 @@ export function deleteVideo(id) {
   return transact('readwrite', (store) => { store.delete(id); });
 }
 
+// Enrich a saved legacy clip without consuming another slot or recreating a
+// clip the user deleted while impact retrieval was still running.
+export function updateVideoImpacts(session) {
+  return transact('readwrite', (store) => {
+    store.get(session.id).onsuccess = event => {
+      const clip = event.target.result;
+      if (!clip?.swingSession) return;
+      for (const key of ['impacts', 'impactStatus', 'impactError', 'impactBootId', 'impactMetadata']) clip.swingSession[key] = session[key];
+      store.put(clip);
+    };
+  });
+}
+
 export function clearVideos() {
   return transact('readwrite', (store) => { store.clear(); });
 }

@@ -1,6 +1,7 @@
 import { elapsed32, validateArchive } from './archiveService.js';
 import { saveSession, listSessions } from './sessionStorage.js';
 import { summarizeSwingAcceleration } from './acceleration.js';
+import { applyImpacts } from './impactDetection.js';
 
 const terminalVideo = status => !['VIDEO_RECORDING', 'VIDEO_FINALIZING'].includes(status);
 
@@ -27,6 +28,7 @@ export class ArchiveRecorder {
     const recover = (archive, meta) => this.runRecovery(archive, meta);
     client.recoverArchive = recover;
     const unsub = [client.subscribeConnection(this.onConnection), client.subscribeSwingEvents(this.onEvent)];
+    if (client.subscribeImpacts) unsub.push(client.subscribeImpacts(this.onImpacts));
     this.onConnection(client.getSnapshot());
     this.timer = this.environment.setInterval(this.publish, 100);
     this.pollTimer = this.environment.setInterval(() => { void this.poll(); }, 1000);
@@ -74,6 +76,17 @@ export class ArchiveRecorder {
     return this.records.find(r => !r.historical && r.session.connectionId === this.client.state.connectionId &&
       r.session.sessionId === meta.sessionId && (meta.startMs === undefined || r.session.microcontrollerStartMs === meta.startMs));
   }
+  onImpacts = snapshot => {
+    if (this.disposed) return;
+    for (const record of this.records) {
+      if ((record.historical && record.session.impactBootId === undefined) || !applyImpacts(record.session, snapshot)) continue;
+      // Save late-finalized impacts even after sensor ACK / video completion.
+      if (record.session.persisted) void this.save(record).catch(error => {
+        record.session.storageError = `Impact metadata not saved: ${error.message}`; this.publish();
+      });
+    }
+    this.publish();
+  };
   create(meta, event) {
     const id = this.environment.crypto.randomUUID();
     const session = {
@@ -98,6 +111,7 @@ export class ArchiveRecorder {
       timingNote: 'MCU uptime, browser receipt and video clocks are separate and unsynchronized.',
     };
     const record = { session, writes: Promise.resolve(), waitUntil: this.now() + session.sensorDurationMs + 250 };
+    applyImpacts(session, this.client.impactSnapshot);
     this.records.push(record);
     return record;
   }

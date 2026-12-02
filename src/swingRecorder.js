@@ -1,5 +1,6 @@
 import { SWING_VIDEO_DURATION_MS } from './swingVideoCapture.js';
 import { summarizeSwingAcceleration } from './acceleration.js';
+import { applyImpacts } from './impactDetection.js';
 
 export const elapsed32 = (later, earlier) => (later - earlier) >>> 0;
 const END_DRAIN_MS = 250;
@@ -34,11 +35,14 @@ export class SwingRecorder {
     for (const listener of this.listeners) listener();
   };
   attach(client, options = {}) {
+    this.client = client;
     this.acceptEvent = options.acceptEvent ?? (() => true);
     if (options.captureVideo) this.captureVideo = options.captureVideo;
     if (options.persistVideo) this.persistVideo = options.persistVideo;
+    this.persistImpacts = options.persistImpacts;
     this.disposed = false;
     const subscriptions = [client.subscribeTelemetry(this.onSample), client.subscribeSwingEvents(this.onEvent), client.subscribeConnection(this.onConnection)];
+    if (client.subscribeImpacts) subscriptions.push(client.subscribeImpacts(this.onImpacts));
     this.onConnection(client.getSnapshot());
     // Rendering and elapsed clocks run at 10 Hz regardless of notification rate.
     this.timer = this.environment.setInterval(this.publish, 100);
@@ -65,6 +69,21 @@ export class SwingRecorder {
     if (event.connectionId !== this.connectionId) return;
     if (event.type === 'SWING_START') this.start(event);
     else this.end(event);
+  };
+  onImpacts = snapshot => {
+    if (this.disposed) return;
+    for (const record of this.records) {
+      if (!applyImpacts(record.session, snapshot)) continue;
+      if (record.finishing && this.persistImpacts) {
+        record.impactWrite = (record.impactWrite ?? Promise.resolve()).catch(() => {}).then(async () => {
+          await record.videoWrite;
+          if (record.session.videoStorageId) await this.persistImpacts(record.session);
+        }).catch(error => {
+          record.session.storageError = `Impact metadata not saved: ${error.message}`; this.publish();
+        });
+      }
+    }
+    this.publish();
   };
   start(event) {
     const existing = this.records.find(record => record.session.connectionId === event.connectionId && record.session.sessionId === event.sessionId);
@@ -101,6 +120,7 @@ export class SwingRecorder {
       timingNote: 'MCU uptime and browser monotonic/wall clocks are separate; BLE receipt includes unknown latency.',
     };
     const record = { session, seen: new Set(), sensorClosed: false, videoDone: false, completed: false };
+    applyImpacts(session, this.client?.impactSnapshot);
     this.records.push(record);
     this.terminalState = null;
     this.notice = '';
@@ -210,8 +230,9 @@ export class SwingRecorder {
       try {
         const metadata = { ...session, status: session.valid ? 'COMPLETE' : 'ERROR', video: { ...session.video, blob: undefined,
           mimeType: session.video.blob.type, bytes: session.video.blob.size }, videoStorageId: session.id };
-        await this.persistVideo({ id: session.id, kind: 'video', trigger: 'ble-swing', createdAt: session.applicationStartMs,
+        record.videoWrite = this.persistVideo({ id: session.id, kind: 'video', trigger: 'ble-swing', createdAt: session.applicationStartMs,
           duration: session.videoDurationMs / 1000, blob: session.video.blob, swingSession: metadata });
+        await record.videoWrite;
         session.videoStorageId = session.id;
       } catch (error) {
         session.storageError = `Not saved to the video library: ${error.message} Download this session before leaving.`;

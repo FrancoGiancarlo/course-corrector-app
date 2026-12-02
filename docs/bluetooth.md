@@ -206,8 +206,9 @@ expose its exact stationary detector/rearm state via this protocol.
 
 MCU uptime, browser Unix/monotonic receipt times and MediaRecorder timing are kept
 in separate clock domains. Browser timers can be delayed, especially in background
-tabs. No synchronization or swing-speed/impact calculation is claimed. Video and
-pose overlay remain separate; this change does not add synchronized pose storage.
+tabs. Firmware impacts are aligned to the swing by MCU timestamps; video seeking
+uses the saved browser receipt/recorder-start offset and remains approximate.
+No calibrated sensor-to-video synchronization or swing-speed calculation is claimed.
 
 ## Physical hardware validation
 
@@ -259,5 +260,68 @@ New tests: `tests/archiveFixtures.mjs`, `tests/archiveService.test.mjs`,
 
 No physical ESP32 or browser/OS long-read validation has been performed by these
 mocked tests. Firmware remains a single volatile archive, with no aborted-session
-retrieval, reboot recovery, exact sensor sample age fields, boot identity, or full
-high-rate ADC waveform. None of these absent capabilities was invented by the app.
+retrieval, reboot recovery, exact sensor sample age fields, or full high-rate ADC
+waveform. Swing commands do not expose boot identity; the optional impact metadata
+does. None of the absent capabilities is invented by the app.
+
+## Optional firmware impact summaries
+
+The implementation follows the supplied `IMPACT_DETECTION.md` for
+`CourseCorrector_RTOS_Accel400_v5`. No firmware changes or high-rate ADC streaming
+are required. After initialization, the client polls the optional impact archive
+once per second, in both archive and explicitly selected legacy modes:
+
+- Command 5 reads the 64-byte A5 metadata; command 6 plus a little-endian u32 ID
+  reads the 64-byte A6 record. Both use the same write/read/retry queue as commands
+  1–4. Polls coalesce while a retrieval is pending.
+- Unknown-command status 1 disables the extension until reconnect without blocking
+  capture. Transport, version, and truncated long-read failures remain visible
+  and are retried. Missing-record status 2 refreshes ring bounds, with bounded
+  retries if records keep being overwritten.
+- Events are keyed by boot ID and event ID. Metadata brackets retrieval to detect
+  a reboot during reads. IDs wrap past zero. Already matched session events survive
+  firmware ring overwrites; metadata reports the device's cumulative overwrite
+  count, so the UI warns that earlier events may be unavailable.
+- Exact u64 microseconds are saved/exported as decimal strings. Signed modular u32
+  subtraction against the swing start preserves submillisecond precision across
+  `millis()` rollover. Matching uses both onset and end, including events beginning
+  before the swing. Only overlapping records appear; visible duration bands are
+  clipped to the sensor window. Onset and strongest peak have separate markers.
+- Configuration thresholds come from metadata, and each event also retains its
+  threshold snapshot. Physical AIN ordering and the existing strain labels are
+  preserved. Positive peak volts are unsigned counts × 5 / 32768, above baseline.
+  Incomplete-data, duration-limit, clipping and diagnostic-interruption flags are
+  shown independently. These summaries cannot reconstruct a high-rate waveform
+  or turn strain voltage into calibrated force.
+- Impacts enrich saved sessions even after sensor ACK/video completion. Known
+  boot IDs allow enrichment after reconnect/reload without mixing reboots. Older
+  saved sessions with no boot identity are left unassigned. Metadata JSON includes
+  events and configuration; sensor CSV and original binary retain their existing
+  formats. Legacy saved videos are updated in place without taking another slot.
+- Onset/peak video buttons use `relativeMs + startReceivedMonoMs -
+  video.recorderStartMonoMs`. Missing timing or a position outside the clip disables
+  the button. The UI identifies this as approximate: Bluetooth arrival is never
+  used as the impact timestamp, and BLE/encoder latency is not calibrated.
+
+`tests/impactDetection.test.mjs` covers binary fields, u64 precision, malformed
+replies, queue serialization, retries, old firmware, overwrites, reboot races,
+ID/millisecond rollover, overlap, deduplication and approximate video mapping.
+Recorder/client tests cover late persistence, reconnect and legacy compatibility.
+The Chrome integration test covers markers, channels, flags, thresholds, video
+seeking, exports, reload, mobile layout and the existing capture behavior using
+mocked GATT with real browser recording/storage.
+
+Hardware validation still required:
+
+1. Confirm full 64-byte GATT reads in the target Chrome/Edge, Windows and adapter
+   combination. Compare boot/event IDs, thresholds and channel peaks with Serial.
+2. Apply controlled positive excursions on each enabled channel; check channel
+   labels, onset/peak/duration, release/rearm and each quality flag against firmware
+   diagnostics. Verify the displayed thresholds reflect the actual board config.
+3. Accumulate events while disconnected and overflow the 128-record ring; reconnect,
+   confirm retained events/overwrite warnings, then power-cycle and verify isolation.
+4. Record controlled swings with video, including an impact near each sensor-window
+   boundary. Measure the real video alignment error and BLE/encoder latency.
+5. Repeat existing capture/telemetry checks with polling active; compare ADC gaps,
+   archive throughput and five-second video behavior. Verify old firmware continues
+   capturing after reporting impact commands unsupported.

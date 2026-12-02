@@ -8,6 +8,8 @@ export function sessionMetadata(session) {
     video: video ? { ...video, blob: undefined, mimeType: video.blob?.type ?? video.mimeType,
       bytes: video.blob?.size ?? video.bytes } : null,
     units: { acceleration: 'g', accelerationMagnitudeMps2: 'm/s² (includes gravity)', gyroscope: 'degrees/second', adc: 'signed raw ADC code',
+      impactTimestamps: 'uint64 boot microseconds (decimal strings)', impactPeakCounts: 'positive baseline-relative counts; volts = counts * 5 / 32768',
+      impactRelativeTimes: 'milliseconds relative to firmware swing start (signed u32 modular alignment)',
       measuredAdcRate: 'samples/second/channel', receivedHz: 'complete snapshots/second at browser',
       effectiveSensorHz: 'received snapshots divided by requested MCU window duration' },
     clockDomains: { application: 'Unix milliseconds', browserMonotonic: 'performance.now() milliseconds',

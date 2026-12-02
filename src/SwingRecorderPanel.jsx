@@ -1,6 +1,7 @@
 import { downloadSession } from './swingExport.js';
 import { SwingVideo } from './SwingVideo.jsx';
 import { SwingAccelerationSummary } from './AccelerationDiagnostics.jsx';
+import { ImpactStatus, ImpactTimeline } from './ImpactTimeline.jsx';
 
 const stateLabels = {
   DISCONNECTED: 'Connect the ESP32 to begin', READY: 'Ready for the next swing',
@@ -23,6 +24,7 @@ export function SwingRecorderPanel({ recorder, cameraActive, diagnostics = false
       : <p className="club-note">Swings are captured automatically when your club is connected. Start the camera to include a video.</p>}
     {!cameraActive && <p className="club-warning">Start Camera before swinging to include video. Sensor sessions are still collected when video is unavailable.</p>}
     {recorder.notice && <p className="club-warning" role="alert">{diagnostics ? recorder.notice : 'Capture needs attention. Open Diagnostics for details.'}</p>}
+    <ImpactStatus snapshot={recorder.impacts} />
     {recorder.state === 'ERROR' && recorder.retry && <button className="primary-button" onClick={() => recorder.retry()}>Retry archive retrieval / acknowledgment</button>}
     {sessions.length === 0 && <p className="club-note">{diagnostics ? 'Waiting for a swing start event from the ESP32.' : 'Your recorded swings will appear here.'}</p>}
     {!diagnostics && <button className="secondary-button diagnostics-link" onClick={onOpenDiagnostics}>Open Diagnostics</button>}
@@ -67,6 +69,7 @@ export function SwingRecorderPanel({ recorder, cameraActive, diagnostics = false
         </>}
         </>}
         {diagnostics && (session.accelerationSummary || finished) && <SwingAccelerationSummary session={session} />}
+        {(diagnostics || !finished || !session.video?.blob) && <ImpactTimeline session={session} />}
         {session.errors.length > 0 && (diagnostics
           ? <ul className="club-warning protocol-error">{session.errors.map((error, i) => <li key={i}>{error}</li>)}</ul>
           : <p className="club-warning">This swing needs review. Open Diagnostics for capture details.</p>)}
@@ -84,6 +87,6 @@ export function SwingRecorderPanel({ recorder, cameraActive, diagnostics = false
           duration: session.videoDurationMs / 1000, blob: session.video.blob, swingSession: session }} saved={!!session.videoStorageId || session.persisted} showExports={false} />}
       </details>;
     })}
-    {diagnostics && <p className="club-note">BLE snapshots are separate from continuous ADC acquisition. Clock timestamps are preserved for later synchronization; no swing speed or impact estimates are computed here.</p>}
+    {diagnostics && <p className="club-note">BLE snapshots are separate from continuous ADC acquisition. Firmware impact summaries retain onset, peak and duration; they cannot reconstruct the high-rate waveform.</p>}
   </section>;
 }
