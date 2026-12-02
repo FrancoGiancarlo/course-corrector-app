@@ -92,6 +92,15 @@ Peaks include gravity and are acceleration, not swing speed. CSV/JSON exports
 retain these measurements; legacy and v5 sessions can coexist in saved history.
 See [BLE decoding and integrity](docs/bluetooth.md#decoding-and-integrity).
 
+## Strike snapshots
+
+The live Impact map displays only the latest strike. **Recent swings → View all**
+shows individual strike snapshot cards, newest first, with the original impact
+position, timestamp, club speed, face angle, offset, and consistency for each shot.
+These records are saved in browser local storage and survive reloads; later
+strikes do not alter older snapshots. Reset session clears this history along
+with the video and automatic session libraries.
+
 ## Video recording benchmark
 
 Start Camera, then select **Record 8s test**. A three-second countdown lets you get

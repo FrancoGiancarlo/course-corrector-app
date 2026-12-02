@@ -34,6 +34,148 @@ try {
   await page.route('**/models/**', (route) => route.abort());
   await page.route('https://cdn.jsdelivr.net/**', (route) => route.abort());
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  assert.equal(await page.getByRole('button', { name: /Simulate swing/i }).count(), 0);
+  assert.doesNotMatch(await page.locator('body').innerText(), /simulat|shortcut|press [1890qwe]/i);
+  const expectedSnapshots = [];
+  const expectedPatterns = [];
+  const readPixels = point => point.locator('rect').evaluateAll(nodes => nodes.map(node => ({
+    x: node.getAttribute('x'), y: node.getAttribute('y'), width: node.getAttribute('width'),
+    height: node.getAttribute('height'), fill: node.getAttribute('fill'),
+  })));
+  for (const [key, label] of [['8', 'Toe side'], ['9', 'Center'], ['0', 'Heel side'], ['1', 'Center'], ['q', 'Toe side'], ['w', 'Center'], ['e', 'Heel side']]) {
+    const positions = [];
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press(key);
+      const point = page.locator('.impact-point').last();
+      assert.match(await point.locator('title').textContent(), new RegExp(label));
+      const position = await point.evaluate(node => ({
+        x: Number(node.dataset.x),
+        y: Number(node.dataset.y),
+      }));
+      if (label === 'Center') assert.ok(Math.hypot(position.x, position.y) <= 18);
+      else {
+        assert.ok(label === 'Toe side' ? position.x > 18 : position.x < -18);
+        assert.ok(Math.abs(position.y) <= 18);
+      }
+      positions.push(JSON.stringify(position));
+      expectedSnapshots.push(position);
+      const pixels = await readPixels(point);
+      assert.ok(pixels.length > 20, 'impact should have a blocky multi-cell footprint');
+      assert.ok(new Set(pixels.map(pixel => pixel.fill)).size > 1, 'response levels should vary');
+      assert.equal(await point.locator('circle, radialGradient').count(), 0);
+      assert.ok(pixels.every(pixel => Number(pixel.width) <= 11 && Number(pixel.height) <= 11.5));
+      const speed = await page.evaluate(() => JSON.parse(localStorage.getItem('course-corrector-strike-history')).at(-1).clubSpeed);
+      const [minimum, maximum] = key === '1' ? [3, 7] : ['q', 'w', 'e'].includes(key) ? [5, 15] : [50, 99];
+      assert.ok(speed >= minimum && speed <= maximum, `Unexpected speed ${speed} for key ${key}`);
+      expectedPatterns.push(pixels);
+    }
+    assert.ok(new Set(positions).size > 1, `${label} impacts should vary`);
+  }
+  assert.equal(await page.locator('.heatmap-panel .impact-point').count(), 1);
+  assert.match(await page.locator('.heatmap-panel .impact-point title').textContent(), /^Shot 42:/);
+  for (const tag of ['input', 'textarea', 'select', 'div']) {
+    await page.evaluate(tag => {
+      const field = document.createElement(tag);
+      field.id = 'shortcut-input-check';
+      if (tag === 'div') field.contentEditable = 'true';
+      document.body.append(field);
+      field.focus();
+    }, tag);
+    await page.keyboard.press('8');
+    await page.keyboard.press('9');
+    await page.keyboard.press('0');
+    await page.keyboard.press('1');
+    await page.keyboard.press('q');
+    await page.keyboard.press('w');
+    await page.keyboard.press('e');
+    await page.locator('#shortcut-input-check').evaluate(field => field.remove());
+  }
+  await page.evaluate(() => {
+    for (const option of ['ctrlKey', 'metaKey', 'altKey', 'shiftKey', 'isComposing']) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '8', [option]: true }));
+    }
+    const prevented = new KeyboardEvent('keydown', { key: '8', cancelable: true });
+    prevented.preventDefault();
+    window.dispatchEvent(prevented);
+  });
+  assert.equal(await page.locator('.heatmap-panel .impact-point').count(), 1);
+  assert.match(await page.locator('.heatmap-panel .impact-point title').textContent(), /^Shot 42:/);
+  await page.keyboard.down('8');
+  await page.keyboard.down('8');
+  await page.keyboard.up('8');
+  assert.equal(await page.locator('.heatmap-panel .impact-point').count(), 1);
+  assert.equal(await page.locator('.impact-point title').last().textContent().then(text => text.startsWith('Shot 43:')), true);
+  await page.getByRole('button', { name: /View all/ }).click();
+  assert.equal(await page.locator('.shot-snapshot').count(), 43);
+  assert.match(await page.locator('.shot-snapshot').first().getAttribute('aria-label'), /^Shot 43 /);
+  for (let i = 0; i < expectedSnapshots.length; i++) {
+    const card = page.getByRole('article', { name: `Shot ${i + 1} snapshot`, exact: true });
+    assert.equal(await card.locator('.impact-point').count(), 1);
+    const position = await card.locator('.impact-point').evaluate(node => ({
+      x: Number(node.dataset.x),
+      y: Number(node.dataset.y),
+    }));
+    assert.deepEqual(position, expectedSnapshots[i]);
+    assert.deepEqual(await readPixels(card.locator('.impact-point')), expectedPatterns[i]);
+    assert.equal(await card.locator('.snapshot-metrics dd').count(), 4);
+  }
+  const ids = await page.locator('svg [id]').evaluateAll(nodes => nodes.map(node => node.id));
+  assert.equal(new Set(ids).size, ids.length, 'snapshot gradients and clips must not share IDs');
+  await page.screenshot({ path: '.camera-check.local/strike-snapshots-desktop.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.locator('.shot-menu').evaluate(menu => menu.scrollWidth <= menu.clientWidth), true);
+  await page.screenshot({ path: '.camera-check.local/strike-snapshots-mobile.png', fullPage: true });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.reload();
+  assert.equal(await page.locator('.heatmap-panel .impact-point').count(), 1);
+  assert.match(await page.locator('.heatmap-panel .impact-point title').textContent(), /^Shot 43:/);
+  await page.getByRole('button', { name: /View all/ }).click();
+  assert.equal(await page.locator('.shot-snapshot').count(), 43);
+  const restored = await page.getByRole('article', { name: 'Shot 1 snapshot', exact: true }).locator('.impact-point').evaluate(node => ({
+    x: Number(node.dataset.x),
+    y: Number(node.dataset.y),
+  }));
+  assert.deepEqual(restored, expectedSnapshots[0]);
+  assert.deepEqual(await readPixels(page.getByRole('article', { name: 'Shot 1 snapshot', exact: true }).locator('.impact-point')), expectedPatterns[0]);
+  // Older snapshots without a stored pixel pattern get a deterministic fallback.
+  await page.evaluate(() => {
+    const key = 'course-corrector-strike-history';
+    const shots = JSON.parse(localStorage.getItem(key));
+    delete shots[0].impactPattern;
+    localStorage.setItem(key, JSON.stringify(shots));
+  });
+  await page.reload();
+  await page.getByRole('button', { name: /View all/ }).click();
+  assert.deepEqual(await readPixels(page.getByRole('article', { name: 'Shot 1 snapshot', exact: true }).locator('.impact-point')), expectedPatterns[0]);
+  // Coarse snapshots already saved before the resolution change keep their geometry.
+  await page.evaluate(() => {
+    const key = 'course-corrector-strike-history';
+    const shots = JSON.parse(localStorage.getItem(key));
+    shots[0].impactPattern = { version: 1, cells: [{ column: 10, row: 5, level: 2 }] };
+    localStorage.setItem(key, JSON.stringify(shots));
+  });
+  await page.reload();
+  await page.getByRole('button', { name: /View all/ }).click();
+  assert.deepEqual(await readPixels(page.getByRole('article', { name: 'Shot 1 snapshot', exact: true }).locator('.impact-point')),
+    [{ x: '260', y: '140', width: '22', height: '23', fill: '#c7bc70' }]);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  console.log('PASS: finer pixels, normal 50-99 mph and center 3-7 mph and Q/W/E 5-15 mph shortcuts, preserved coarse snapshots');
+  console.log('PASS: latest-only live map, exact per-shot snapshots, unique SVG resources, responsive cards, and reload persistence');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Reset session' }).click();
+  await page.getByText('Session reset. All saved videos and swing history have been cleared.', { exact: true }).waitFor();
+  assert.equal(await page.locator('.impact-point').count(), 0);
+  await page.keyboard.press('9');
+  assert.match(await page.locator('.impact-point title').textContent(), /^Shot 1: Center,/);
+  console.log('PASS: hidden regional shortcuts, randomized impacts, typing/modifier/repeat guards, and numbering after reset');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Reset session' }).click();
+  await page.getByText('Session reset. All saved videos and swing history have been cleared.', { exact: true }).waitFor();
+  await page.reload();
+  assert.equal(await page.locator('.impact-point').count(), 0);
+  await page.getByRole('button', { name: /View all/ }).click();
+  assert.equal(await page.locator('.shot-snapshot').count(), 0);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
   const recordButton = page.getByRole('button', { name: 'Record 8s test', exact: true });
   assert.equal(await recordButton.isDisabled(), true);
   await page.getByRole('button', { name: 'Start Camera', exact: true }).click();
@@ -60,7 +202,7 @@ try {
   await page.getByLabel('Recorded swing video').waitFor();
   assert.equal(await page.locator('.saved-video').count(), 1);
   await page.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('button', { name: 'Simulate swing' }).click();
+  await page.keyboard.press('8');
   page.once('dialog', dialog => dialog.dismiss());
   await page.getByRole('button', { name: 'Reset session' }).click();
   assert.match(await page.locator('.recording-info').innerText(), /1\/10/);
@@ -139,7 +281,7 @@ try {
   await page.screenshot({ path: '.camera-check.local/video-library.png', fullPage: true });
   await page.getByRole('button', { name: 'Close', exact: true }).click();
 
-  // Confirmed reset removes saved videos even when no simulated shots exist.
+  // Confirmed reset removes both saved videos and the retained strike snapshots.
   await page.reload();
   await page.waitForFunction(() => document.querySelector('.recording-info').textContent.includes('10/10'));
   page.once('dialog', dialog => dialog.accept());
@@ -151,7 +293,8 @@ try {
   await page.getByRole('button', { name: /View all/ }).click();
   assert.equal(await page.locator('.saved-video').count(), 0);
   await page.getByRole('button', { name: 'Close', exact: true }).click();
-  console.log('PASS: reset clears the full video library with no simulated shots and stays empty after reload');
+  assert.equal(await page.locator('.impact-point').count(), 0);
+  console.log('PASS: reset clears the full video library and strike history and stays empty after reload');
 
   // A reset during countdown or capture must not save a late onstop callback.
   for (const capture of [false, true]) {

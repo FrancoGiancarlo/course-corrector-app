@@ -9,6 +9,10 @@ import { useSwingRecorder } from './useSwingRecorder';
 import { SwingRecorderPanel } from './SwingRecorderPanel';
 import BluetoothPanel from '../BluetoothPanel';
 import brandLogo from './assets/nice-on-golf-emblem.svg';
+import { ImpactMap } from './ImpactMap';
+import { ShotSnapshots } from './ShotSnapshots';
+import { clearShotHistory, useShotHistory } from './useShotHistory';
+import { createImpactPattern } from './impactPixels';
 
 const workspaceTabs = [
   { id: 'practice', label: 'Practice' },
@@ -16,30 +20,35 @@ const workspaceTabs = [
   { id: 'diagnostics', label: 'Diagnostics' },
 ];
 
-const shotBlueprints = [
-  { x: -62, y: 34, clubSpeed: 103.4, faceAngle: -2.8, confidence: 94 },
-  { x: 24, y: -20, clubSpeed: 105.1, faceAngle: 0.8, confidence: 97 },
-  { x: 54, y: 30, clubSpeed: 101.6, faceAngle: 3.1, confidence: 89 },
-  { x: -22, y: -34, clubSpeed: 106.8, faceAngle: -1.2, confidence: 96 },
-  { x: 12, y: 10, clubSpeed: 107.5, faceAngle: 0.2, confidence: 98 },
-  { x: -38, y: 18, clubSpeed: 102.3, faceAngle: -2.1, confidence: 92 },
-  { x: 60, y: -36, clubSpeed: 100.2, faceAngle: 3.5, confidence: 86 },
-  { x: -8, y: 6, clubSpeed: 108.1, faceAngle: -0.1, confidence: 99 },
-  { x: 36, y: -42, clubSpeed: 99.6, faceAngle: 2.4, confidence: 85 },
-  { x: -56, y: -18, clubSpeed: 104.9, faceAngle: -2.9, confidence: 91 },
-  { x: 10, y: 26, clubSpeed: 109.4, faceAngle: 0.5, confidence: 96 },
-  { x: -30, y: 40, clubSpeed: 101.1, faceAngle: -1.7, confidence: 88 },
-  { x: 68, y: 8, clubSpeed: 98.8, faceAngle: 3.7, confidence: 84 },
-  { x: -70, y: -6, clubSpeed: 103.7, faceAngle: -3.2, confidence: 87 },
-  { x: 6, y: -48, clubSpeed: 107.2, faceAngle: 0.4, confidence: 95 },
-  { x: -12, y: 52, clubSpeed: 100.7, faceAngle: -0.8, confidence: 90 },
-];
+// Hidden developer shortcuts. Coordinates follow the mirrored club-face map.
+const swingShortcuts = {
+  '8': { region: 'toe', speed: [50, 99] },
+  '9': { region: 'center', speed: [50, 99] },
+  '0': { region: 'heel', speed: [50, 99] },
+  '1': { region: 'center', speed: [3, 7] },
+  q: { region: 'toe', speed: [5, 15] },
+  w: { region: 'center', speed: [5, 15] },
+  e: { region: 'heel', speed: [5, 15] },
+};
+const randomBetween = (min, max) => min + Math.random() * (max - min);
+const createRandomBlueprint = ({ region, speed }) => {
+  const angle = randomBetween(0, Math.PI * 2);
+  const radius = Math.sqrt(Math.random());
+  const centerX = region === 'toe' ? 54 : region === 'heel' ? -54 : 0;
+  return {
+    x: centerX + Math.cos(angle) * radius * (region === 'center' ? 16 : 22),
+    y: Math.sin(angle) * radius * (region === 'center' ? 16 : 14),
+    clubSpeed: Number(randomBetween(...speed).toFixed(1)),
+    faceAngle: Number(randomBetween(-3.5, 3.5).toFixed(1)),
+    confidence: Math.round(randomBetween(85, 99)),
+  };
+};
 
 const createShot = (blueprint, index) => {
   const distance = Math.hypot(blueprint.x, blueprint.y);
   const centered = distance <= 18;
   const intensity = Math.min(distance / 42, 1);
-  const side = blueprint.x >= 0 ? 'Toe side' : 'Heel side';
+  const side = centered ? 'Center' : blueprint.x >= 0 ? 'Toe side' : 'Heel side';
   const bias =
     blueprint.faceAngle > 0.9
       ? 'Fade bias'
@@ -48,7 +57,7 @@ const createShot = (blueprint, index) => {
         : 'Neutral flight';
   const score = Math.max(72, Math.round(100 - distance * 0.5 - Math.abs(blueprint.faceAngle) * 7));
 
-  return {
+  const shot = {
     id: `shot-${index + 1}`,
     index: index + 1,
     ...blueprint,
@@ -59,14 +68,14 @@ const createShot = (blueprint, index) => {
     bias,
     score,
     createdAt: Date.now(),
-    timestamp: `${9 + Math.floor(index / 3)}:${(12 + index * 4).toString().padStart(2, '0')}`,
+    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   };
+  return { ...shot, impactPattern: createImpactPattern(shot) };
 };
 
 function Workspace({ onReset, resetMessage }) {
   const club = useClubBluetooth();
-  const [shots, setShots] = useState([]);
-  const [nextBlueprintIndex, setNextBlueprintIndex] = useState(0);
+  const { shots, error: shotStorageError, appendShot } = useShotHistory();
   const [showLogo, setShowLogo] = useState(true);
   const [showShotMenu, setShowShotMenu] = useState(false);
   const [activeTab, setActiveTab] = useState('practice');
@@ -161,15 +170,24 @@ function Workspace({ onReset, resetMessage }) {
     return { tone: 'neutral', label: 'Ready to check your form', message: 'Start Camera, then step back until your head, hands and feet are visible.' };
   })();
 
-  const simulateDetection = () => {
-    const blueprint = shotBlueprints[nextBlueprintIndex % shotBlueprints.length];
-    const nextShot = createShot(blueprint, shots.length);
-    setShots((currentShots) => [...currentShots, nextShot]);
-    setNextBlueprintIndex((currentIndex) => currentIndex + 1);
-  };
+  useEffect(() => {
+    const handleSwingShortcut = (event) => {
+      const shortcut = swingShortcuts[event.key];
+      if (!shortcut || event.defaultPrevented || event.repeat || event.isComposing ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || resetInProgress.current) return;
+      if (event.composedPath().some(target => target instanceof HTMLElement &&
+        (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"], [role="spinbutton"], [role="combobox"]')))) return;
+      event.preventDefault();
+      // Generate once per keypress and retain the exact shot in history.
+      const blueprint = createRandomBlueprint(shortcut);
+      appendShot(index => createShot(blueprint, index));
+    };
+    window.addEventListener('keydown', handleSwingShortcut);
+    return () => window.removeEventListener('keydown', handleSwingShortcut);
+  }, [appendShot]);
 
   const resetSession = async () => {
-    if (resetInProgress.current || !window.confirm('Reset session and permanently delete all saved videos, swing sessions, and simulated swings in this browser? Any recording in progress will be discarded, and the camera and smart club will disconnect. Download anything you want to keep first.')) return;
+    if (resetInProgress.current || !window.confirm('Reset session and permanently delete all saved videos and swing history in this browser? Any recording in progress will be discarded, and the camera and smart club will disconnect. Download anything you want to keep first.')) return;
     resetInProgress.current = true;
     setResetting(true);
     try {
@@ -177,8 +195,8 @@ function Workspace({ onReset, resetMessage }) {
       club.disconnect();
       stopCamera();
       await Promise.all(pending);
-      // Wait for both stores, including failures, before mounting a new workspace.
-      const results = await Promise.allSettled([clearVideos(), clearSessions()]);
+      // Wait for all history stores, including failures, before mounting a new workspace.
+      const results = await Promise.allSettled([clearVideos(), clearSessions(), Promise.resolve().then(clearShotHistory)]);
       const failure = results.find(result => result.status === 'rejected');
       if (failure) throw failure.reason;
       onReset({ error: false, text: 'Session reset. All saved videos and swing history have been cleared.' });
@@ -216,20 +234,6 @@ function Workspace({ onReset, resetMessage }) {
     { label: 'Draw bias', count: biasCounts['Draw bias'], color: '#68c5ff' },
     { label: 'Neutral flight', count: biasCounts['Neutral flight'], color: '#ffe08d' },
   ];
-  const pieGradient = totalShots > 0
-    ? (() => {
-        let runningPercent = 0;
-        const segments = pieSegments
-          .filter((segment) => segment.count > 0)
-          .map((segment) => {
-            const start = runningPercent;
-            runningPercent += (segment.count / totalShots) * 100;
-            return `${segment.color} ${start}% ${runningPercent}%`;
-          });
-
-        return `conic-gradient(${segments.join(', ')})`;
-      })()
-    : 'conic-gradient(rgba(255,255,255,0.1) 0% 100%)';
 
   return (
     <>
@@ -262,9 +266,6 @@ function Workspace({ onReset, resetMessage }) {
         <div className="header-actions">
           <span className={`device-status ${club.status === 'connected' ? 'club-online' : ''}`}><i />{club.status === 'connected' ? 'Smart club connected' : 'Smart club offline'}</span>
           <button className="secondary-button" onClick={resetSession} disabled={resetting}>Reset session</button>
-          <button className="primary-button" onClick={simulateDetection}>
-            <span aria-hidden="true">+</span> Simulate swing
-          </button>
         </div>
       </header>
 
@@ -287,7 +288,7 @@ function Workspace({ onReset, resetMessage }) {
             </div>
             <div><span className="stat-label">Consistency</span><p>{totalShots ? 'Session score / 100' : 'Your session starts here'}</p></div>
           </article>
-          <article className="summary-stat"><span className="stat-label">Total swings</span><strong>{totalShots.toString().padStart(2, '0')}</strong><span className="stat-note">Simulated session</span></article>
+          <article className="summary-stat"><span className="stat-label">Total swings</span><strong>{totalShots.toString().padStart(2, '0')}</strong><span className="stat-note">Current session</span></article>
           <article className="summary-stat"><span className="stat-label">Center hits</span><strong>{totalShots ? centerRate : '—'}<small>{totalShots ? '%' : ''}</small></strong><span className="stat-note">{centerHits} on the sweet spot</span></article>
           <article className="summary-stat"><span className="stat-label">Avg. club speed</span><strong>{totalShots ? averageSpeed : '—'}<small>mph</small></strong><span className="stat-note">Across all swings</span></article>
           <article className="summary-stat"><span className="stat-label">Avg. strike offset</span><strong>{totalShots ? averageOffset : '—'}<small>px</small></strong><span className="stat-note">Distance from center</span></article>
@@ -296,50 +297,10 @@ function Workspace({ onReset, resetMessage }) {
         <section className="panel heatmap-panel">
           <div className="panel-header">
             <div><p className="eyebrow">01 / Strike analysis</p><h2>Impact map</h2></div>
-            <span className="badge badge-neutral">{latestShot ? `Latest: ${latestShot.bias}` : 'Simulation'}</span>
+            <span className="badge badge-neutral">{latestShot ? `Latest: ${latestShot.bias}` : 'Waiting for swing'}</span>
           </div>
-          <div className="impact-visual">
-            <div className="map-grid" aria-hidden="true" />
-            <span className="map-direction map-heel">HEEL</span>
-            <span className="map-direction map-toe">TOE</span>
-            <div className="club-face-wrap">
-              <svg className="club-face" viewBox="0 0 520 280" role="img" aria-label={`Right-handed driver club face with ${totalShots} simulated strikes`}>
-                <defs>
-                  <linearGradient id="driver-metal" x1="0" y1="0" x2="0.2" y2="1">
-                    <stop offset="0" stopColor="#71828b" /><stop offset="0.12" stopColor="#354b59" />
-                    <stop offset="0.6" stopColor="#243743" /><stop offset="1" stopColor="#13232e" />
-                  </linearGradient>
-                  <linearGradient id="driver-rim" x1="0" y1="0" x2="0.8" y2="1">
-                    <stop offset="0" stopColor="#a1b3bb" /><stop offset="0.5" stopColor="#5c7482" /><stop offset="1" stopColor="#263e4c" />
-                  </linearGradient>
-                  <clipPath id="driver-face-clip">
-                    <path d="M57 74 C109 39 182 26 282 21 C384 16 449 32 479 78 C501 112 502 174 469 209 C431 246 335 259 239 255 C145 251 79 235 47 203 C17 172 19 109 57 74Z" />
-                  </clipPath>
-                  {shots.map((shot) => <radialGradient id={`strike-${shot.id}`} key={shot.id}>
-                    <stop offset="0" stopColor={shot.x >= 0 ? '#ffd4a5' : '#b6ecff'} stopOpacity="0.95" />
-                    <stop offset="0.35" stopColor={shot.x >= 0 ? '#ff8d56' : '#68c5ff'} stopOpacity="0.65" />
-                    <stop offset="1" stopColor={shot.x >= 0 ? '#ff8d56' : '#68c5ff'} stopOpacity="0" />
-                  </radialGradient>)}
-                </defs>
-                <path d="M30 135 7 92 Q1 80 12 75 L24 70 Q34 66 39 77 L58 116Z" fill="#263b48" stroke="#637d8c" strokeWidth="2" />
-                <path d="M57 74 C109 39 182 26 282 21 C384 16 449 32 479 78 C501 112 502 174 469 209 C431 246 335 259 239 255 C145 251 79 235 47 203 C17 172 19 109 57 74Z" fill="url(#driver-metal)" stroke="url(#driver-rim)" strokeWidth="5" />
-                <g clipPath="url(#driver-face-clip)">
-                  {[65, 90, 115, 140, 165, 190, 215, 240].map((y) => <path key={y} d={`M48 ${y} Q260 ${y - 13} 478 ${y - 7}`} fill="none" stroke="#a1b7c1" strokeOpacity="0.23" strokeWidth="1.5" />)}
-                  <path d="M260 46V233M74 140H454" stroke="#c7dfe8" strokeOpacity="0.35" strokeDasharray="3 6" />
-                  <ellipse cx="260" cy="140" rx="48" ry="44" fill="#b7ebcd08" stroke="#b7ebcd88" />
-                  <path d="M252 140h16m-8-8v16" stroke="#b7ebcd" strokeWidth="1.5" />
-                {shots.map((shot) => (
-                  <circle key={shot.id} className="impact-point" cx={260 + shot.x * 1.9} cy={140 + shot.y * 1.5}
-                    r={25 + shot.intensity * 14} fill={`url(#strike-${shot.id})`}>
-                    <title>{`Shot ${shot.index}: ${shot.side}, ${shot.bias}`}</title>
-                  </circle>
-                ))}
-                </g>
-              </svg>
-            </div>
-            <div className="map-caption">{totalShots ? `${totalShots} strikes mapped` : 'Waiting for swing'}</div>
-            <div className="legend-row"><span>Toe side</span><div className="legend-bar" /><span>Heel side</span></div>
-          </div>
+          <ImpactMap shot={latestShot} caption={latestShot ? `Shot ${latestShot.index}` : undefined} />
+          {shotStorageError && <p className="recording-error" role="alert">{shotStorageError}</p>}
         </section>
 
         <section className="panel video-panel" ref={previewPanelRef} aria-label="Live pose capture">
@@ -376,7 +337,7 @@ function Workspace({ onReset, resetMessage }) {
                 <svg className="camera-symbol" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                   <rect x="6" y="13" width="36" height="27" rx="6" /><path d="m16 13 3-6h10l3 6" /><circle cx="24" cy="26" r="7" />
                 </svg>
-                <strong>{cameraPending ? 'Connecting your camera' : cameraStatus === 'paused' ? 'Playback paused' : 'Find your form'}</strong>
+                <strong>{cameraPending ? 'Connecting your camera' : cameraStatus === 'paused' ? 'Playback paused' : ' '}</strong>
                 <p>{cameraPending ? 'Allow camera access if prompted.' : cameraStatus === 'paused' ? 'Click Play preview to start the video.' : 'Start your camera and keep your full body in frame.'}</p>
               </div>
             )}
@@ -446,7 +407,7 @@ function Workspace({ onReset, resetMessage }) {
                   <td><span className={`flight-dot ${shot.bias === 'Fade bias' ? 'dot-fade' : shot.bias === 'Draw bias' ? 'dot-draw' : 'dot-neutral'}`} />{shot.bias}</td>
                   <td>{shot.clubSpeed.toFixed(1)} <small>mph</small></td><td className="table-score">{shot.score}<small> / 100</small></td>
                 </tr>)}
-                {!recentEntries.length && <tr><td colSpan="4" className="table-empty"><span aria-hidden="true">↗</span><div><strong>A fresh start.</strong><p>Record a video test or simulate a swing.</p></div></td></tr>}
+                {!recentEntries.length && <tr><td colSpan="4" className="table-empty"><span aria-hidden="true">↗</span><div><strong> </strong><p> </p></div></td></tr>}
               </tbody>
             </table>
           </div>
@@ -486,7 +447,7 @@ function Workspace({ onReset, resetMessage }) {
         </section>
         <SwingRecorderPanel recorder={swingRecorder} cameraActive={cameraActive} diagnostics />
       </section>
-      <footer className="app-footer"><span><i />{cameraActive ? 'Camera connected' : 'Ready to practice'}</span><span>Live pose analysis · Simulated swing data</span></footer>
+      <footer className="app-footer"><span><i />{cameraActive ? 'Camera connected' : 'Ready to practice'}</span><span>Live pose analysis · Swing analysis</span></footer>
 
       {showShotMenu && (
         <div className="menu-overlay" onClick={() => setShowShotMenu(false)}>
@@ -500,6 +461,8 @@ function Workspace({ onReset, resetMessage }) {
                 Close
               </button>
             </div>
+
+            <ShotSnapshots shots={shots} error={shotStorageError} />
 
             <section className="video-library" aria-label="Saved swing videos">
               <h3>Saved videos · {recording.videos.length}/{MAX_VIDEOS}</h3>
@@ -517,47 +480,7 @@ function Workspace({ onReset, resetMessage }) {
               {!recording.videos.length && <p className="storage-note">Start Camera, then choose Record 8s test. Your video will appear here after it saves.</p>}
               {recording.videos.map((clip) => <SwingVideo key={clip.id} clip={clip} onDelete={recording.removeVideo} deleting={recording.deleting} />)}
             </section>
-            <h3 className="simulation-heading">Simulated swing data</h3>
-            <div className="shot-menu-chart-panel">
-              <div className="bias-chart-block">
-                <div className="bias-pie-chart" style={{ background: pieGradient }}>
-                  <div className="bias-pie-hole">
-                    <strong>{totalShots}</strong>
-                    <span>shots</span>
-                  </div>
-                </div>
-              </div>
 
-              <div className="bias-legend">
-                {pieSegments.map((segment) => (
-                  <div className="bias-legend-item" key={segment.label}>
-                    <span className="bias-swatch" style={{ background: segment.color }} />
-                    <span>{segment.label}</span>
-                    <strong>{segment.count}</strong>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="shot-menu-list">
-              {shots
-                .slice()
-                .reverse()
-                .map((shot) => (
-                  <article className="shot-menu-item" key={`${shot.id}-menu`}>
-                    <div>
-                      <strong>Shot {shot.index}</strong>
-                      <p>{shot.timestamp} session time</p>
-                    </div>
-                    <div className="shot-menu-metrics">
-                      <span>{shot.bias}</span>
-                      <span>{shot.side}</span>
-                      <span>{shot.clubSpeed.toFixed(1)} mph</span>
-                      <span>{shot.score} consistency</span>
-                    </div>
-                  </article>
-                ))}
-            </div>
           </section>
         </div>
       )}
